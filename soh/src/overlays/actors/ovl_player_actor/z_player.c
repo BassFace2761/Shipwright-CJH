@@ -12531,7 +12531,7 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
                 }
             } else {
                 if (this->stateFlags1 & PLAYER_STATE1_IN_WATER &&
-                    (!this->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY)) {
+                    !(this->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY)) {
                     if ((this->prevBoots == PLAYER_BOOTS_IRON) || (this->actor.bgCheckFlags & 1)) {
                         func_8083D36C(play, this);
                         this->stateFlags2 &= ~PLAYER_STATE2_UNDERWATER;
