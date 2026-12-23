@@ -63,6 +63,7 @@ class SaveManager {
   public:
     static SaveManager* Instance;
 
+    static bool WriteFileSafely(const std::filesystem::path& fileName, const std::string& contents);
     static void WriteSaveFile(const std::filesystem::path& savePath, uintptr_t addr, void* dramAddr, size_t size);
     static void ReadSaveFile(std::filesystem::path savePath, uintptr_t addr, void* dramAddr, size_t size);
 
@@ -156,7 +157,6 @@ class SaveManager {
 
   private:
     std::filesystem::path GetFileName(int fileNum);
-    std::filesystem::path GetFileTempName(int fileNum);
     nlohmann::json saveBlock;
 
     void ConvertFromUnversioned();

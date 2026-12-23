@@ -25,9 +25,55 @@
 #include <filesystem>
 #include <array>
 #include <mutex>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 extern "C" SaveContext gSaveContext;
 using namespace std::string_literals;
+
+bool SaveManager::WriteFileSafely(const std::filesystem::path& fileName, const std::string& contents) {
+    std::filesystem::path tempFile = fileName;
+    tempFile += ".temp";
+#ifdef _WIN32
+    FILE* w = _wfopen(tempFile.c_str(), L"wb");
+#else
+    FILE* w = fopen(tempFile.c_str(), "wb");
+#endif
+    bool written =
+        w != nullptr && fwrite(contents.c_str(), 1, contents.length(), w) == contents.length() && fflush(w) == 0;
+    // Push data from OS cache to disk. Without this system crash after rename can leave file at full size but zeroed
+#ifdef _WIN32
+    written = written && _commit(_fileno(w)) == 0;
+#elif !defined(__SWITCH__) && !defined(__WIIU__)
+    written = written && fsync(fileno(w)) == 0;
+#endif
+    if (w != nullptr) {
+        written = fclose(w) == 0 && written;
+    }
+
+    std::error_code ec;
+    if (!written) {
+        SPDLOG_ERROR("Failed to write {}, keeping previous {}", tempFile.string(), fileName.string());
+        std::filesystem::remove(tempFile, ec);
+        return false;
+    }
+#if defined(__SWITCH__) || defined(__WIIU__)
+    std::filesystem::remove(fileName, ec);
+    copy_file(tempFile.c_str(), fileName.c_str());
+    std::filesystem::remove(tempFile, ec);
+#else
+    std::filesystem::rename(tempFile, fileName, ec);
+    if (ec) {
+        SPDLOG_ERROR("Failed to replace {}: {}", fileName.string(), ec.message());
+        std::filesystem::remove(tempFile, ec);
+        return false;
+    }
+#endif
+    return true;
+}
 
 void SaveManager::WriteSaveFile(const std::filesystem::path& savePath, const uintptr_t addr, void* dramAddr,
                                 const size_t size) {
@@ -54,11 +100,6 @@ void SaveManager::ReadSaveFile(std::filesystem::path savePath, uintptr_t addr, v
 std::filesystem::path SaveManager::GetFileName(int fileNum) {
     const std::filesystem::path sSavePath(Ship::Context::GetPathRelativeToAppDirectory("Save"));
     return sSavePath / ("file" + std::to_string(fileNum + 1) + ".sav");
-}
-
-std::filesystem::path SaveManager::GetFileTempName(int fileNum) {
-    const std::filesystem::path sSavePath(Ship::Context::GetPathRelativeToAppDirectory("Save"));
-    return sSavePath / ("file" + std::to_string(fileNum + 1) + ".temp");
 }
 
 std::vector<RandomizerHint> Rando::StaticData::oldVerHintOrder{
@@ -499,9 +540,7 @@ void SaveManager::StartupCheckAndInitMeta(int fileNum) {
             metaSaveBlock["sections"].erase(metaSaveBlock["sections"].find("randomizer"));
             metaSaveBlock["fileType"] = FILE_TYPE_SAVE_VANILLA;
             saveMtx.lock();
-            std::ofstream output(GetFileName(fileNum));
-            output << metaSaveBlock.dump(1);
-            output.close();
+            WriteFileSafely(fileName, metaSaveBlock.dump(1));
             saveMtx.unlock();
         }
         s16 major = metaSaveBlock["sections"]["sohStats"]["data"]["buildVersionMajor"];
@@ -1170,37 +1209,14 @@ void SaveManager::SaveFileThreaded(int fileNum, SaveContext* saveContext, int se
         svi.func(saveContext, sectionID, false);
     }
 
-    std::filesystem::path fileName = GetFileName(fileNum);
-    std::filesystem::path tempFile = GetFileTempName(fileNum);
-
-    if (std::filesystem::exists(tempFile)) {
-        std::filesystem::remove(tempFile);
-    }
-
-#if defined(__SWITCH__) || defined(__WIIU__)
-    FILE* w = fopen(tempFile.c_str(), "w");
-    std::string json_string = saveBlock.dump(1);
-    fwrite(json_string.c_str(), sizeof(char), json_string.length(), w);
-    fclose(w);
-#else
-    std::ofstream output(tempFile);
-    output << std::setw(1) << saveBlock << std::endl;
-    output.close();
-#endif
-
-#if defined(__SWITCH__) || defined(__WIIU__)
-    if (std::filesystem::exists(fileName)) {
-        std::filesystem::remove(fileName);
-    }
-    copy_file(tempFile.c_str(), fileName.c_str());
-    if (std::filesystem::exists(tempFile)) {
-        std::filesystem::remove(tempFile);
-    }
-#else
-    std::filesystem::rename(tempFile, fileName);
-#endif
-
     delete saveContext;
+
+    // Keep the previous save when the new one couldn't be written in full
+    if (!WriteFileSafely(GetFileName(fileNum), saveBlock.dump(1))) {
+        saveMtx.unlock();
+        return;
+    }
+
     InitMeta(fileNum);
     GameInteractor::Instance->ExecuteHooks<GameInteractor::OnSaveFile>(fileNum, sectionID);
     SPDLOG_INFO("Save File Finish - fileNum: {}", fileNum);
@@ -1242,8 +1258,7 @@ void SaveManager::SaveGlobal() {
     const std::filesystem::path sSavePath(Ship::Context::GetPathRelativeToAppDirectory("Save"));
     const std::filesystem::path sGlobalPath = sSavePath / std::string("global.sav");
 
-    std::ofstream output(sGlobalPath);
-    output << std::setw(1) << globalBlock << std::endl;
+    WriteFileSafely(sGlobalPath, globalBlock.dump(1));
 }
 
 void SaveManager::LoadFile(int fileNum) {
