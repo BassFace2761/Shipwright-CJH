@@ -7,6 +7,7 @@
 #include "z_obj_bombiwa.h"
 #include "overlays/effects/ovl_Effect_Ss_Kakera/z_eff_ss_kakera.h"
 #include "objects/object_bombiwa/object_bombiwa.h"
+#include "overlays/actors/ovl_En_Bom/z_en_bom.h"
 
 #define FLAGS 0
 
@@ -121,12 +122,63 @@ void ObjBombiwa_Break(ObjBombiwa* this, PlayState* play) {
     func_80033480(play, &this->actor.world.pos, 60.0f, 8, 100, 160, 1);
 }
 
+
+// Reliable Bomb Rocks: checks every live explosion directly against this object's cylinder, using the explosion's
+// current radius (which includes Static Explosion Radius). This doesn't depend on the collision pipeline, the
+// explosion's sphere center (only refreshed while the bomb body is drawn), or the vanilla 80-unit center check.
+static s32 ObjBombiwa_ExplosionTouches(PlayState* play, Actor* thisx, f32 cylRadius, f32 bottomY, f32 height) {
+    Actor* explosive = play->actorCtx.actorLists[ACTORCAT_EXPLOSIVE].head;
+
+    for (; explosive != NULL; explosive = explosive->next) {
+        f32 radius = 80.0f;
+        f32 dxz;
+        f32 dy = 0.0f;
+
+        if ((explosive->params != 1) || (explosive->update == NULL)) { // 1 = BOMB_EXPLOSION / BOMBFLOWER_EXPLOSION
+            continue;
+        }
+        if ((explosive->id == ACTOR_EN_BOM) || (explosive->id == ACTOR_EN_BOMBF)) {
+            // EnBom and EnBombf share this layout
+            radius = ((EnBom*)explosive)->explosionCollider.elements[0].dim.worldSphere.radius;
+        }
+        radius += 10.0f; // the visible blast reaches a little past its collider
+
+        dxz = Math_Vec3f_DistXZ(&thisx->world.pos, &explosive->world.pos) - cylRadius;
+        if (dxz < 0.0f) {
+            dxz = 0.0f;
+        }
+        if (explosive->world.pos.y < bottomY) {
+            dy = bottomY - explosive->world.pos.y;
+        } else if (explosive->world.pos.y > (bottomY + height)) {
+            dy = explosive->world.pos.y - (bottomY + height);
+        }
+        if ((SQ(dxz) + SQ(dy)) <= SQ(radius)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void ObjBombiwa_Update(Actor* thisx, PlayState* play) {
     ObjBombiwa* this = (ObjBombiwa*)thisx;
     s32 pad;
 
+    // Vanilla only breaks on hammer hits, or when an exploding bomb's *center* is within 80 units of the rock's
+    // center, which ignores both the rock's size and the explosion's real (or static) radius. With "Reliable Bomb
+    // Rocks" any explosion that reaches the rock (ground to top of its cylinder) breaks it.
+    u32 breakDmgFlags = DMG_HAMMER;
+    // Static Explosion Radius turns this on too: MM pairs its fixed-size blast with collider-based rock breaking
+    s32 reliable = CVarGetInteger(CVAR_ENHANCEMENT("ReliableBombRocks"), 0) ||
+                   CVarGetInteger(CVAR_ENHANCEMENT("StaticExplosionRadius"), 0);
+
+    if (reliable) {
+        breakDmgFlags |= DMG_EXPLOSIVE;
+    }
     if ((func_80033684(play, &this->actor) != NULL) ||
-        ((this->collider.base.acFlags & AC_HIT) && (this->collider.info.acHitInfo->toucher.dmgFlags & 0x40000040))) {
+        (reliable && ObjBombiwa_ExplosionTouches(play, &this->actor, this->collider.dim.radius, this->actor.home.pos.y,
+                                                 (this->actor.world.pos.y - this->actor.home.pos.y) +
+                                                     this->collider.dim.height)) ||
+        ((this->collider.base.acFlags & AC_HIT) && (this->collider.info.acHitInfo->toucher.dmgFlags & breakDmgFlags))) {
         ObjBombiwa_Break(this, play);
         Flags_SetSwitch(play, this->actor.params & 0x3F);
         SoundSource_PlaySfxAtFixedWorldPos(play, &this->actor.world.pos, 80, NA_SE_EV_WALL_BROKEN);

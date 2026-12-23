@@ -96,6 +96,14 @@ static const std::map<int32_t, const char*> bonkDamageValues = {
     { BONK_DAMAGE_8_HEARTS, "8 Hearts" },     { BONK_DAMAGE_OHKO, "OHKO" },
 };
 
+static const std::map<int32_t, const char*> invincibilityTimerValues = {
+    { INVINCIBILITY_TIMER_NONE, "None" },          { INVINCIBILITY_TIMER_QUARTER, "1/4" },
+    { INVINCIBILITY_TIMER_THIRD, "1/3" },          { INVINCIBILITY_TIMER_HALF, "1/2" },
+    { INVINCIBILITY_TIMER_TWO_THIRDS, "2/3" },     { INVINCIBILITY_TIMER_VANILLA, "Vanilla" },
+    { INVINCIBILITY_TIMER_DOUBLE, "2x" },          { INVINCIBILITY_TIMER_TRIPLE, "3x" },
+    { INVINCIBILITY_TIMER_INFINITE, "Infinite" },
+};
+
 static const std::map<int32_t, const char*> dampeDropRates = {
     { DAMPE_NONE, "None" },
     { DAMPE_NORMAL, "Vanilla" },
@@ -333,6 +341,11 @@ void SohMenu::AddMenuEnhancements() {
                 "This setting is disabled because a randomizer savefile with \"Jabu-Jabu: Open\" is loaded.";
         })
         .Options(CheckboxOptions().Tooltip("Allow Link to enter Jabu-Jabu without feeding him a fish."));
+    AddWidget(path, "Training Ground Maze Doors Stay Open", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("GTGMazeDoorsStayOpen"))
+        .Options(CheckboxOptions().Tooltip(
+            "The small key doors in the Gerudo Training Ground maze stay open once they've been unlocked, so Link can "
+            "walk straight through them. They're still open when you come back later."));
 
     AddWidget(path, "Refinement", WIDGET_SEPARATOR_TEXT);
     AddWidget(path, "Instant Putaway", WIDGET_CVAR_CHECKBOX)
@@ -681,6 +694,14 @@ void SohMenu::AddMenuEnhancements() {
         .CVar(CVAR_ENHANCEMENT("VisualHeartUpdate"))
         .RaceDisable(false)
         .Options(CheckboxOptions().Tooltip("HUD updates hearts over time instead of instantly."));
+    AddWidget(path, "Catch-Up Health & Magic Meters", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("HeartMeterCatchUp"))
+        .RaceDisable(false)
+        .Options(CheckboxOptions().Tooltip(
+            "Remake-style meters. Healing shows the amount gained in white, then the hearts fill up into it. "
+            "Taking damage drops the hearts right away and leaves the lost amount in white for a moment before "
+            "it drains. Magic refills show the incoming amount in white too.\n\n"
+            "Takes priority over Delayed Health Update Visuals."));
     AddWidget(path, "True Quarter Heart Values", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("TrueQuarterHearts"))
         .RaceDisable(false)
@@ -891,6 +912,12 @@ void SohMenu::AddMenuEnhancements() {
         .Options(CheckboxOptions().Tooltip(
             "Explosions are now a static size, like in Majora's Mask and OoT3D. Makes Bombchu "
             "hovering much easier."));
+    AddWidget(path, "Reliable Bomb Rocks", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("ReliableBombRocks"))
+        .Options(CheckboxOptions().Tooltip(
+            "Bombable boulders and large crates break whenever an explosion actually touches them. In vanilla they "
+            "only break if the bomb's center lands within a short fixed distance of the rock's center, ignoring "
+            "the rock's size and the explosion's radius. Always on while Static Explosion Radius is on."));
     AddWidget(path, "Prevent Bombchus Forcing First-Person", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("DisableFirstPersonChus"))
         .Options(CheckboxOptions().Tooltip(
@@ -950,6 +977,22 @@ void SohMenu::AddMenuEnhancements() {
             "Press the R button to cycle to the next available arrow type. "
             "Only works when aiming and only cycles to arrow types you own with sufficient magic."));
 
+    AddWidget(path, "Disable Hookshot Camera", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("DisableHookshotCamera"))
+        .Options(CheckboxOptions().Tooltip(
+            "Keeps the normal camera while being pulled by the Hookshot or Longshot instead of the cinematic one."));
+    AddWidget(path, "Instant Fairy Revive", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("InstantFairyRevive"))
+        .Options(CheckboxOptions().Tooltip(
+            "Like Wind Waker and Twilight Princess: a bottled fairy revives Link the moment he runs out of health, "
+            "with no death animation or game over sequence."));
+    AddWidget(path, "Third-Person Aiming", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("ThirdPersonAiming"))
+        .Options(CheckboxOptions().Tooltip(
+            "Aiming the Bow, Slingshot, Hookshot or Boomerang uses an over-the-shoulder camera instead of first "
+            "person. The left stick strafes like when aiming at a Z-target, and the right stick aims and turns Link "
+            "using your first-person aiming sensitivity and axis settings. Press A, B or R to stop aiming."));
+
     path.column = SECTION_COLUMN_3;
     AddWidget(path, "Hookshot", WIDGET_SEPARATOR_TEXT);
     AddWidget(path, "Targetable Hookshot Reticle", WIDGET_CVAR_CHECKBOX)
@@ -985,6 +1028,12 @@ void SohMenu::AddMenuEnhancements() {
     AddWidget(path, "Faster Farore's Wind", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("FastFarores"))
         .Options(CheckboxOptions().Tooltip("Greatly decreases cast time of Farore's Wind magic spell."));
+    AddWidget(path, "Faster Din's Fire", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("FasterDins"))
+        .Options(CheckboxOptions().Tooltip(
+            "Din's Fire is cast without the charge-up or camera cutscene and nothing freezes. Link goes straight "
+            "into the slam-down and can still be hit while doing it, and the fire bursts straight out to full "
+            "range instead of growing slowly first."));
 
     AddWidget(path, "Bottles", WIDGET_SEPARATOR_TEXT);
     AddWidget(path, "Rebottle Blue Fire", WIDGET_CVAR_CHECKBOX)
@@ -1003,6 +1052,11 @@ void SohMenu::AddMenuEnhancements() {
         .CVar(CVAR_ENHANCEMENT("SuperIronBoots"))
         .Options(CheckboxOptions().Tooltip(
             "Increases underwater sinking speed, allows the use of melee weapons, and can open chests underwater."));
+    AddWidget(path, "Circular Whirlpools", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("CircularWhirlpools"))
+        .Options(CheckboxOptions().Tooltip(
+            "Whirlpools carry Link around in a smooth circle instead of shoving him in straight lines, and the water "
+            "vortexes in the Water Temple spiral him into the center. Iron Boots still hold him in place."));
 
     // Fixes
     path.sidebarName = "Fixes";
@@ -1304,12 +1358,25 @@ void SohMenu::AddMenuEnhancements() {
                      .ComboMap(bonkDamageValues)
                      .DefaultIndex(BONK_DAMAGE_NONE)
                      .Tooltip("Modifies Damage taken after Bonking."));
-    AddWidget(path, "Invincibility Timer Multiplier: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
-        .CVar(CVAR_ENHANCEMENT("InvincibilityTimerMult"))
-        .Options(FloatSliderOptions().Format("%.2f").Min(0.1f).Max(5.0f).DefaultValue(1.0f));
+    AddWidget(path, "Remake Environmental Damage", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("RemakeEnvDamage"))
+        .Options(CheckboxOptions().Tooltip(
+            "Replaces the heat and underwater timers. Without the right tunic, Link loses a quarter heart every "
+            "2 seconds he spends in a super hot room or underwater for longer than his scale lets him dive, and small "
+            "flames cling to him in the heat.\n\n"
+            "Iron Boots also let Link use underwater equipment as soon as he lands, instead of after 4 seconds.\n\n"
+            "Not affected by the damage multipliers, double defense or invincibility after a hit."));
+    AddWidget(path, "Invincibility Timer", WIDGET_CVAR_COMBOBOX)
+        .CVar(CVAR_ENHANCEMENT("InvincibilityTimer"))
+        .Options(ComboboxOptions()
+                     .ComboMap(invincibilityTimerValues)
+                     .DefaultIndex(INVINCIBILITY_TIMER_VANILLA)
+                     .Tooltip("How long Link stays invincible after taking damage.\n"
+                              "Infinite: once hit, Link can't be hurt again until this is changed."));
     AddWidget(path, "No Knockdown Invulnerability", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("KnockdownInvulnerability"))
-        .Options(CheckboxOptions().Tooltip("Removes invincibility granted after being knocked down."));
+        .Options(CheckboxOptions().Tooltip(
+            "Removes the invincibility Link gets from being knocked down and from getting back up."));
     AddWidget(path, "Spawn with Full Health", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("FullHealthSpawn"))
         .Options(CheckboxOptions().Tooltip("Respawn with Full Health instead of 3 hearts."));
@@ -1732,9 +1799,19 @@ void SohMenu::AddMenuEnhancements() {
     AddWidget(path, "Enemy List", WIDGET_SEPARATOR_TEXT).PreFunc([](WidgetInfo& info) {
         info.isHidden = !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0);
     });
+    AddWidget(path, "Weighted Enemy Pool", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("RandomizedEnemyWeighted"))
+        .PreFunc([](WidgetInfo& info) { info.isHidden = !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0); })
+        .Callback([](WidgetInfo& info) { GetSelectedEnemies(); })
+        .Options(CheckboxOptions().Tooltip(
+            "Gives each enemy a spawn weight from 0 to 10 instead of an on/off checkbox. Each point is one ticket in "
+            "a raffle, so an enemy at 10 is ten times as likely to be picked as one at 1. 0 removes it."));
     AddWidget(path, "Select all Enemies", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("RandomizedEnemyList.All"))
-        .PreFunc([](WidgetInfo& info) { info.isHidden = !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0); });
+        .PreFunc([](WidgetInfo& info) {
+            info.isHidden = !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
+                            CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemyWeighted"), 0);
+        });
     AddWidget(path, "Enemy List", WIDGET_SEPARATOR).PreFunc([](WidgetInfo& info) {
         info.isHidden = !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0);
     });
@@ -1743,9 +1820,21 @@ void SohMenu::AddMenuEnhancements() {
             .CVar(enemyCVarList[i])
             .Options(CheckboxOptions().DefaultValue(true))
             .PreFunc([](WidgetInfo& info) {
-                info.isHidden = !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0);
+                info.isHidden = !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
+                                CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemyWeighted"), 0);
                 info.options->disabled = CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemyList.All"), 0);
                 info.options->disabledTooltip = "These options are disabled because \"Select All Enemies\" is enabled.";
+            })
+            .Callback([](WidgetInfo& info) { GetSelectedEnemies(); });
+    }
+    for (int i = 0; i < RANDOMIZED_ENEMY_SPAWN_TABLE_SIZE; i++) {
+        // Shown instead of the checkboxes when "Weighted Enemy Pool" is on
+        AddWidget(path, std::string(enemyNameList[i]) + ": %d", WIDGET_CVAR_SLIDER_INT)
+            .CVar(GetEnemyWeightCVar(i))
+            .Options(IntSliderOptions().Min(0).Max(ENEMY_SPAWN_WEIGHT_MAX).DefaultValue(ENEMY_SPAWN_WEIGHT_DEFAULT))
+            .PreFunc([](WidgetInfo& info) {
+                info.isHidden = !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0) ||
+                                !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemyWeighted"), 0);
             })
             .Callback([](WidgetInfo& info) { GetSelectedEnemies(); });
     }

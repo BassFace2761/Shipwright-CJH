@@ -75,6 +75,11 @@ u8 gAllAmmoItems[] = {
     ITEM_BOOMERANG, ITEM_LENS,         ITEM_BEAN,    ITEM_HAMMER,
 };
 
+// Returns the icon registered as `name`, from the active texture packs if that option is on
+static ImTextureID GetIcon(const std::string& name, float drawSize = IMAGE_SIZE) {
+    return GetIconTexture(name, CVarGetInteger(CVAR_DEVELOPER_TOOLS("SaveEditorPackIcons"), 0), drawSize);
+}
+
 // Encapsulates what is drawn by the passed-in function within a border
 template <typename T> void DrawGroupWithBorder(T&& drawFunc, std::string section) {
     // First group encapsulates the inner portion and border
@@ -516,8 +521,7 @@ void DrawInfoTab() {
 
 void DrawBGSItemFlag(uint8_t itemID) {
     const ItemMapEntry& slotEntry = itemMapping[itemID];
-    ImGui::Image(Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(slotEntry.name),
-                 ImVec2(32.0f, 32.0f), ImVec2(0, 0), ImVec2(1, 1));
+    ImGui::Image(GetIcon(slotEntry.name, 32.0f), ImVec2(32.0f, 32.0f), ImVec2(0, 0), ImVec2(1, 1));
 }
 
 void DrawInventoryTab() {
@@ -542,20 +546,16 @@ void DrawInventoryTab() {
             uint8_t item = gSaveContext.inventory.items[index];
             PushStyleButton(Colors::DarkGray);
             if (item == ITEM_ROCS_FEATHER) {
-                auto ret = ImGui::ImageButton(
-                    "ROCS_FEATHER",
-                    Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName("ROCS_FEATHER"),
-                    ImVec2(48.0f, 48.0f), ImVec2(0, 0), ImVec2(1, 1));
+                auto ret = ImGui::ImageButton("ROCS_FEATHER", GetIcon("ROCS_FEATHER"), ImVec2(48.0f, 48.0f),
+                                              ImVec2(0, 0), ImVec2(1, 1));
                 if (ret) {
                     selectedIndex = index;
                     ImGui::OpenPopup(itemPopupPicker);
                 }
             } else if (item != ITEM_NONE) {
                 const ItemMapEntry& slotEntry = itemMapping.find(item)->second;
-                auto ret = ImGui::ImageButton(
-                    slotEntry.name.c_str(),
-                    Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(slotEntry.name),
-                    ImVec2(48.0f, 48.0f), ImVec2(0, 0), ImVec2(1, 1));
+                auto ret = ImGui::ImageButton(slotEntry.name.c_str(), GetIcon(slotEntry.name), ImVec2(48.0f, 48.0f),
+                                              ImVec2(0, 0), ImVec2(1, 1));
                 if (ret) {
                     selectedIndex = index;
                     ImGui::OpenPopup(itemPopupPicker);
@@ -603,10 +603,8 @@ void DrawInventoryTab() {
                     }
                     const ItemMapEntry& slotEntry = possibleItems[pickerIndex];
                     PushStyleButton(Colors::DarkGray);
-                    auto ret = ImGui::ImageButton(
-                        slotEntry.name.c_str(),
-                        Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(slotEntry.name),
-                        ImVec2(IMAGE_SIZE, IMAGE_SIZE), ImVec2(0, 0), ImVec2(1, 1));
+                    auto ret = ImGui::ImageButton(slotEntry.name.c_str(), GetIcon(slotEntry.name),
+                                                  ImVec2(IMAGE_SIZE, IMAGE_SIZE), ImVec2(0, 0), ImVec2(1, 1));
                     PopStyleButton();
                     if (ret) {
                         gSaveContext.inventory.items[selectedIndex] = slotEntry.id;
@@ -638,8 +636,7 @@ void DrawInventoryTab() {
             ImGui::PushItemWidth(IMAGE_SIZE);
             ImGui::BeginGroup();
 
-            ImGui::Image(Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(itemMapping[item].name),
-                         ImVec2(IMAGE_SIZE, IMAGE_SIZE));
+            ImGui::Image(GetIcon(itemMapping[item].name), ImVec2(IMAGE_SIZE, IMAGE_SIZE));
             PushStyleInput(THEME_COLOR);
             ImGui::InputScalar("##ammoInput", ImGuiDataType_S8, &AMMO(item));
             PopStyleInput();
@@ -1144,9 +1141,8 @@ void DrawUpgradeIcon(const std::string& categoryName, int32_t categoryId, const 
     uint8_t item = items[CUR_UPG_VALUE(categoryId)];
     if (item != ITEM_NONE) {
         const ItemMapEntry& slotEntry = itemMapping[item];
-        if (ImGui::ImageButton(slotEntry.name.c_str(),
-                               Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(slotEntry.name),
-                               ImVec2(IMAGE_SIZE, IMAGE_SIZE), ImVec2(0, 0), ImVec2(1, 1))) {
+        if (ImGui::ImageButton(slotEntry.name.c_str(), GetIcon(slotEntry.name), ImVec2(IMAGE_SIZE, IMAGE_SIZE),
+                               ImVec2(0, 0), ImVec2(1, 1))) {
             ImGui::OpenPopup(upgradePopupPicker);
         }
     } else {
@@ -1173,10 +1169,8 @@ void DrawUpgradeIcon(const std::string& categoryName, int32_t categoryId, const 
                 Tooltip("None");
             } else {
                 const ItemMapEntry& slotEntry = itemMapping[items[pickerIndex]];
-                auto ret = ImGui::ImageButton(
-                    slotEntry.name.c_str(),
-                    Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(slotEntry.name),
-                    ImVec2(IMAGE_SIZE, IMAGE_SIZE), ImVec2(0, 0), ImVec2(1, 1));
+                auto ret = ImGui::ImageButton(slotEntry.name.c_str(), GetIcon(slotEntry.name),
+                                              ImVec2(IMAGE_SIZE, IMAGE_SIZE), ImVec2(0, 0), ImVec2(1, 1));
                 if (ret) {
                     Inventory_ChangeUpgrade(categoryId, pickerIndex);
                     ImGui::CloseCurrentPopup();
@@ -1211,9 +1205,7 @@ void DrawEquipmentTab() {
         bool hasEquip = (bitMask & gSaveContext.inventory.equipment) != 0;
         const ItemMapEntry& entry = itemMapping[equipmentValues[i]];
         PushStyleButton(Colors::DarkGray);
-        auto ret = ImGui::ImageButton(entry.name.c_str(),
-                                      Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(
-                                          hasEquip ? entry.name : entry.nameFaded),
+        auto ret = ImGui::ImageButton(entry.name.c_str(), GetIcon(hasEquip ? entry.name : entry.nameFaded),
                                       ImVec2(IMAGE_SIZE, IMAGE_SIZE), ImVec2(0, 0), ImVec2(1, 1));
         if (ret) {
             if (hasEquip) {
@@ -1313,9 +1305,7 @@ void DrawQuestItemButton(uint32_t item) {
     uint32_t bitMask = 1 << entry.id;
     bool hasQuestItem = (bitMask & gSaveContext.inventory.questItems) != 0;
     PushStyleButton(Colors::DarkGray);
-    auto ret = ImGui::ImageButton(entry.name.c_str(),
-                                  Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(
-                                      hasQuestItem ? entry.name : entry.nameFaded),
+    auto ret = ImGui::ImageButton(entry.name.c_str(), GetIcon(hasQuestItem ? entry.name : entry.nameFaded),
                                   ImVec2(IMAGE_SIZE, IMAGE_SIZE), ImVec2(0, 0), ImVec2(1, 1));
     if (ret) {
         if (hasQuestItem) {
@@ -1334,10 +1324,8 @@ void DrawDungeonItemButton(uint32_t item, uint32_t scene) {
     uint32_t bitMask = 1 << (entry.id - ITEM_KEY_BOSS); // Bitset starts at ITEM_KEY_BOSS == 0. the rest are sequential
     bool hasItem = (bitMask & gSaveContext.inventory.dungeonItems[scene]) != 0;
     PushStyleButton(Colors::DarkGray);
-    auto ret = ImGui::ImageButton(
-        entry.name.c_str(),
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(hasItem ? entry.name : entry.nameFaded),
-        ImVec2(IMAGE_SIZE, IMAGE_SIZE), ImVec2(0, 0), ImVec2(1, 1));
+    auto ret = ImGui::ImageButton(entry.name.c_str(), GetIcon(hasItem ? entry.name : entry.nameFaded),
+                                  ImVec2(IMAGE_SIZE, IMAGE_SIZE), ImVec2(0, 0), ImVec2(1, 1));
     if (ret) {
         if (hasItem) {
             gSaveContext.inventory.dungeonItems[scene] &= ~bitMask;
@@ -1382,9 +1370,7 @@ void DrawQuestStatusTab() {
         uint32_t bitMask = 1 << entry.id;
         bool hasQuestItem = (bitMask & gSaveContext.inventory.questItems) != 0;
         PushStyleButton(Colors::DarkGray);
-        auto ret = ImGui::ImageButton(entry.name.c_str(),
-                                      Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(
-                                          hasQuestItem ? entry.name : entry.nameFaded),
+        auto ret = ImGui::ImageButton(entry.name.c_str(), GetIcon(hasQuestItem ? entry.name : entry.nameFaded),
                                       ImVec2(32.0f, 48.0f), ImVec2(0, 0), ImVec2(1, 1));
         if (ret) {
             if (hasQuestItem) {
@@ -1462,9 +1448,7 @@ void DrawQuestStatusTab() {
 
             if (dungeonItemsScene != SCENE_JABU_JABU_BOSS) {
                 float lineHeight = ImGui::GetTextLineHeightWithSpacing();
-                ImGui::Image(Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(
-                                 itemMapping[ITEM_KEY_SMALL].name),
-                             ImVec2(lineHeight, lineHeight));
+                ImGui::Image(GetIcon(itemMapping[ITEM_KEY_SMALL].name, lineHeight), ImVec2(lineHeight, lineHeight));
                 ImGui::SameLine();
                 PushStyleInput(THEME_COLOR);
                 if (ImGui::InputScalar("##Keys", ImGuiDataType_S8,
@@ -1485,10 +1469,13 @@ void DrawQuestStatusTab() {
 void DrawPlayerTab() {
     if (gPlayState != nullptr) {
         Player* player = GET_PLAYER(gPlayState);
-        const char* curSword;
-        const char* curShield;
-        const char* curTunic;
-        const char* curBoots;
+        // Start every label at "None": a value the switches below don't list (no tunic after a Like-Like
+        // steals it, or the indoor/underwater boots variants) used to leave the pointer uninitialized,
+        // and ImGui::BeginCombo crashed reading it.
+        const char* curSword = "None";
+        const char* curShield = "None";
+        const char* curTunic = "None";
+        const char* curBoots = "None";
 
         switch (player->currentSwordItemId) {
             case ITEM_SWORD_KOKIRI:
@@ -1544,9 +1531,12 @@ void DrawPlayerTab() {
 
         switch (player->currentBoots) {
             case PLAYER_BOOTS_KOKIRI:
+            case PLAYER_BOOTS_INDOOR:
+            case PLAYER_BOOTS_KOKIRI_CHILD:
                 curBoots = "Kokiri Boots";
                 break;
             case PLAYER_BOOTS_IRON:
+            case PLAYER_BOOTS_IRON_UNDERWATER:
                 curBoots = "Iron Boots";
                 break;
             case PLAYER_BOOTS_HOVER:
@@ -1853,6 +1843,5 @@ void SaveEditorWindow::DrawElement() {
 }
 
 void SaveEditorWindow::InitElement() {
-    Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture("ROCS_FEATHER", gRocsFeatherTex,
-                                                                        ImVec4(1, 1, 1, 1));
+    RegisterIconTexture("ROCS_FEATHER", gRocsFeatherTex, ImVec4(1, 1, 1, 1));
 }

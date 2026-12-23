@@ -80,6 +80,26 @@ s32 func_80B0B81C(Vec3f* vortexPosRot, Vec3f* playerPosRot, Vec3f* posDifference
     return ret;
 }
 
+// SOH [Enhancement] The floor around a vortex pulls straight north, south, east or west, one direction per side. Near a
+// vortex, this swaps that direction for a spiral that ends in its center. The swirl is under 45 degrees, so the inward
+// pull is never weaker than the original's is at the corners, where it points 45 degrees off center.
+void EnStream_CurveCurrentYaw(PlayState* play, Actor* actor, s16* yaw) {
+    Actor* vortex;
+
+    if (!CVarGetInteger(CVAR_ENHANCEMENT("CircularWhirlpools"), 0)) {
+        return;
+    }
+
+    for (vortex = play->actorCtx.actorLists[ACTORCAT_BG].head; vortex != NULL; vortex = vortex->next) {
+        if ((vortex->id == ACTOR_EN_STREAM) && (vortex->update != NULL) &&
+            (fabsf(actor->floorHeight - vortex->world.pos.y) < 100.0f) &&
+            (Actor_WorldDistXZToActor(actor, vortex) < 100.0f)) {
+            *yaw = Actor_WorldYawTowardActor(actor, vortex) - 0x1C00;
+            return;
+        }
+    }
+}
+
 void EnStream_SuckPlayer(EnStream* this, PlayState* play) {
     Player* player = GET_PLAYER(play);
     s32 pad48;
@@ -137,8 +157,8 @@ void EnStream_Draw(Actor* thisx, PlayState* play) {
     gSPMatrix(POLY_XLU_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
     multipliedFrames = frames * 20;
     gSPSegment(POLY_XLU_DISP++, 0x08,
-               Gfx_TwoTexScroll(play->state.gfxCtx, 0, frames * 30, -multipliedFrames, 0x40, 0x40, 1, multipliedFrames,
-                                -multipliedFrames, 0x40, 0x40));
+               Gfx_TwoTexScrollEx(play->state.gfxCtx, 0, frames * 30, -multipliedFrames, 0x40, 0x40, 1,
+                                  multipliedFrames, -multipliedFrames, 0x40, 0x40, 30, -20, 20, -20));
     gSPDisplayList(POLY_XLU_DISP++, object_stream_DL_000950);
     CLOSE_DISPS(play->state.gfxCtx);
 }

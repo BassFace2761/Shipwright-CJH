@@ -1,3 +1,7 @@
+#include <algorithm>
+#include <set>
+#include <vector>
+#include <libultraship/libultraship.h>
 #include "ImGuiUtils.h"
 #include <ship/Context.h>
 #include <ship/window/Window.h>
@@ -196,53 +200,188 @@ const char* GetTextureForItemId(uint32_t itemId) {
     return nullptr;
 }
 
+struct IconSource {
+    std::string path;
+    ImVec4 tint;
+};
+
+static std::map<std::string, IconSource> iconSources;
+
+// Averages an RGBA32 texture down by halves for as long as both sides stay at least minSize. ImGui textures have no
+// mipmaps, so drawing a large HD icon at a small size directly would skip most of its pixels and look jagged.
+static std::shared_ptr<Fast::Texture> ShrinkIconTexture(const Fast::Texture& source, uint32_t minSize) {
+    uint32_t width = source.Width;
+    uint32_t height = source.Height;
+    std::vector<uint8_t> pixels(source.ImageData, source.ImageData + (size_t)width * height * 4);
+
+    while (width % 2 == 0 && height % 2 == 0 && width / 2 >= minSize && height / 2 >= minSize) {
+        const uint32_t newWidth = width / 2;
+        const uint32_t newHeight = height / 2;
+        std::vector<uint8_t> shrunk((size_t)newWidth * newHeight * 4);
+
+        for (uint32_t y = 0; y < newHeight; y++) {
+            for (uint32_t x = 0; x < newWidth; x++) {
+                const uint8_t* topLeft = &pixels[((size_t)y * 2 * width + x * 2) * 4];
+                const uint8_t* block[] = { topLeft, topLeft + 4, topLeft + (size_t)width * 4,
+                                           topLeft + (size_t)width * 4 + 4 };
+                uint32_t color[3] = {};
+                uint32_t alpha = 0;
+                // Weight colors by alpha so that transparent pixels don't darken the edges
+                for (const uint8_t* pixel : block) {
+                    for (size_t channel = 0; channel < 3; channel++) {
+                        color[channel] += pixel[channel] * pixel[3];
+                    }
+                    alpha += pixel[3];
+                }
+
+                uint8_t* out = &shrunk[((size_t)y * newWidth + x) * 4];
+                for (size_t channel = 0; channel < 3; channel++) {
+                    out[channel] = alpha != 0 ? color[channel] / alpha : 0;
+                }
+                out[3] = alpha / 4;
+            }
+        }
+
+        pixels = std::move(shrunk);
+        width = newWidth;
+        height = newHeight;
+    }
+
+    // Init data is required, the resource destructor reads the path from it
+    auto texture = std::make_shared<Fast::Texture>(std::make_shared<Ship::ResourceInitData>());
+    texture->Type = Fast::TextureType::RGBA32bpp;
+    texture->Width = width;
+    texture->Height = height;
+    texture->ImageDataSize = pixels.size();
+    texture->ImageData = new uint8_t[pixels.size()];
+    std::copy(pixels.begin(), pixels.end(), texture->ImageData);
+    return texture;
+}
+
+// Loads the texture pack (alternate asset) version of an icon, leaving `name` unregistered if there isn't a usable one
+static void LoadPackIcon(const std::string& name, std::string path, const ImVec4& tint, uint32_t minSize) {
+    auto resourceManager = Ship::Context::GetInstance()->GetResourceManager();
+    if (resourceManager->OtrSignatureCheck(path.c_str())) {
+        path = path.substr(7);
+    }
+    if (path.empty()) {
+        return;
+    }
+
+    auto texture = std::dynamic_pointer_cast<Fast::Texture>(
+        resourceManager->LoadResource(Ship::IResource::gAltAssetPrefix + path, true));
+    if (texture == nullptr || texture->ImageData == nullptr || texture->Width == 0 || texture->Height == 0) {
+        return;
+    }
+
+    auto gui = Ship::Context::GetInstance()->GetWindow()->GetGui();
+    const size_t pixelCount = (size_t)texture->Width * texture->Height;
+    const bool isRaw = (texture->Flags & TEX_FLAG_LOAD_AS_RAW) != 0;
+    const bool isPalette =
+        texture->Type == Fast::TextureType::Palette4bpp || texture->Type == Fast::TextureType::Palette8bpp;
+
+    if ((isRaw && !isPalette) || texture->Type == Fast::TextureType::RGBA32bpp) {
+        if (texture->ImageDataSize >= pixelCount * 4) {
+            gui->LoadGuiTexture(name, *ShrinkIconTexture(*texture, minSize), tint);
+        }
+        return;
+    }
+
+    size_t bitsPerPixel;
+    switch (texture->Type) {
+        case Fast::TextureType::RGBA16bpp:
+        case Fast::TextureType::GrayscaleAlpha16bpp:
+            bitsPerPixel = 16;
+            break;
+        case Fast::TextureType::Grayscale8bpp:
+        case Fast::TextureType::GrayscaleAlpha8bpp:
+            bitsPerPixel = 8;
+            break;
+        case Fast::TextureType::Grayscale4bpp:
+        case Fast::TextureType::GrayscaleAlpha4bpp:
+            bitsPerPixel = 4;
+            break;
+        default:
+            // Palette textures can't be loaded into ImGui
+            return;
+    }
+    if (texture->ImageDataSize >= (pixelCount * bitsPerPixel + 7) / 8) {
+        gui->LoadGuiTexture(name, *texture, tint);
+    }
+}
+
+void RegisterIconTexture(const std::string& name, const std::string& path, const ImVec4& tint) {
+    iconSources[name] = { path, tint };
+    Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(name, path, tint);
+}
+
+ImTextureID GetIconTexture(const std::string& name, bool usePackIcons, float drawSize) {
+    auto gui = Ship::Context::GetInstance()->GetWindow()->GetGui();
+
+    if (usePackIcons && Ship::Context::GetInstance()->GetResourceManager()->IsAltAssetsEnabled()) {
+        auto source = iconSources.find(name);
+        if (source != iconSources.end()) {
+            // Round the size up to a power of two, so that resizing icons only creates a few versions of each
+            uint32_t minSize = 32;
+            while (minSize < drawSize && minSize < 256) {
+                minSize *= 2;
+            }
+
+            // Pack icons are loaded the first time they are drawn and then kept, as the DX11 backend never frees
+            // textures. They get their own names so that each window can choose which version to show.
+            static std::set<std::string> attemptedIcons;
+            const std::string packName = "Pack" + std::to_string(minSize) + "_" + name;
+            if (attemptedIcons.insert(packName).second) {
+                LoadPackIcon(packName, source->second.path, source->second.tint, minSize);
+            }
+            if (gui->HasTextureByName(packName)) {
+                return gui->GetTextureByName(packName);
+            }
+        }
+    }
+
+    return gui->GetTextureByName(name);
+}
+
 void RegisterImGuiItemIcons() {
     for (const auto& entry : itemMapping) {
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(entry.second.name, entry.second.texturePath,
-                                                                            ImVec4(1, 1, 1, 1));
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(
-            entry.second.nameFaded, entry.second.texturePath, ImVec4(1, 1, 1, 0.3f));
+        RegisterIconTexture(entry.second.name, entry.second.texturePath, ImVec4(1, 1, 1, 1));
+        RegisterIconTexture(entry.second.nameFaded, entry.second.texturePath, ImVec4(1, 1, 1, 0.3f));
     }
 
     for (const auto& entry : gregMapping) {
         ImVec4 gregGreen = ImVec4(42.0f / 255.0f, 169.0f / 255.0f, 40.0f / 255.0f, 1.0f);
         ImVec4 gregFadedGreen = gregGreen;
         gregFadedGreen.w = 0.3f;
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(entry.second.name, entry.second.texturePath,
-                                                                            gregGreen);
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(entry.second.nameFaded,
-                                                                            entry.second.texturePath, gregFadedGreen);
+        RegisterIconTexture(entry.second.name, entry.second.texturePath, gregGreen);
+        RegisterIconTexture(entry.second.nameFaded, entry.second.texturePath, gregFadedGreen);
     }
 
     for (const auto& entry : customItemsMapping) {
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(entry.second.name, entry.second.texturePath,
-                                                                            ImVec4(1, 1, 1, 1));
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(
-            entry.second.nameFaded, entry.second.texturePath, ImVec4(1, 1, 1, 0.3f));
+        RegisterIconTexture(entry.second.name, entry.second.texturePath, ImVec4(1, 1, 1, 1));
+        RegisterIconTexture(entry.second.nameFaded, entry.second.texturePath, ImVec4(1, 1, 1, 0.3f));
     }
 
     for (const auto& entry : questMapping) {
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(entry.second.name, entry.second.texturePath,
-                                                                            ImVec4(1, 1, 1, 1));
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(
-            entry.second.nameFaded, entry.second.texturePath, ImVec4(1, 1, 1, 0.3f));
+        RegisterIconTexture(entry.second.name, entry.second.texturePath, ImVec4(1, 1, 1, 1));
+        RegisterIconTexture(entry.second.nameFaded, entry.second.texturePath, ImVec4(1, 1, 1, 0.3f));
     }
 
     for (const auto& [quest, entry] : songMapping) {
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(entry.name, gSongNoteTex, entry.color);
+        RegisterIconTexture(entry.name, gSongNoteTex, entry.color);
         ImVec4 fadedCol = entry.color;
         fadedCol.w = 0.3f;
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(entry.nameFaded, gSongNoteTex, fadedCol);
+        RegisterIconTexture(entry.nameFaded, gSongNoteTex, fadedCol);
     }
 
     for (const auto& entry : vanillaSongMapping) {
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(entry.name, gSongNoteTex, entry.color);
+        RegisterIconTexture(entry.name, gSongNoteTex, entry.color);
         ImVec4 fadedCol = entry.color;
         fadedCol.w = 0.3f;
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(entry.nameFaded, gSongNoteTex, fadedCol);
+        RegisterIconTexture(entry.nameFaded, gSongNoteTex, fadedCol);
     }
 
     for (const auto& entry : gSeedTextures) {
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->LoadGuiTexture(entry.tex, entry.tex, ImVec4(1, 1, 1, 1));
+        RegisterIconTexture(entry.tex, entry.tex, ImVec4(1, 1, 1, 1));
     }
 }

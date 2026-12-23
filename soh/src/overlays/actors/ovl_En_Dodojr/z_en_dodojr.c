@@ -294,6 +294,9 @@ void func_809F6E54(EnDodojr* this, PlayState* play) {
 
     if (this->bomb != NULL) {
         pos = this->bomb->world.pos;
+    } else if (player->swallowed) {
+        // Wander around home instead of chasing while Link is swallowed by a Like-Like
+        pos = this->actor.home.pos;
     } else {
         pos = player->actor.world.pos;
     }
@@ -398,7 +401,8 @@ void func_809F73AC(EnDodojr* this, PlayState* play) {
     Player* player = GET_PLAYER(play);
     f32 dist;
 
-    if (!(this->actor.xzDistToPlayer >= 320.0f)) {
+    // Stay buried while Link is swallowed by a Like-Like
+    if (!(this->actor.xzDistToPlayer >= 320.0f) && !player->swallowed) {
         dist = this->actor.world.pos.y - player->actor.world.pos.y;
 
         if (!(dist >= 40.0f)) {
@@ -450,7 +454,7 @@ void func_809F758C(EnDodojr* this, PlayState* play) {
 
     func_809F6E54(this, play);
 
-    if (func_809F706C(this) != 0) {
+    if ((func_809F706C(this) != 0) && !GET_PLAYER(play)->swallowed) {
         Audio_PlayActorSound2(&this->actor, NA_SE_EN_DODO_M_CRY);
         func_809F6B38(this);
         this->actionFunc = func_809F799C;

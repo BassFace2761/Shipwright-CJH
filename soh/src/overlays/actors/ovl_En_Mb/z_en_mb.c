@@ -380,6 +380,11 @@ s32 EnMb_IsPlayerInCorridor(EnMb* this, PlayState* play) {
     f32 zFromPlayer;
     f32 cos;
     f32 sin;
+
+    // Spear Moblins never charge (from any of their states) while Link is swallowed by a Like-Like
+    if (player->swallowed) {
+        return false;
+    }
     f32 xFromPlayerAbs;
     f32 zFromPlayerAbs;
     s16 alignedYaw = 0;
@@ -1170,7 +1175,7 @@ void EnMb_SpearGuardWalk(EnMb* this, PlayState* play) {
         Math_SmoothStepToS(&this->actor.world.rot.y, this->actor.yawTowardsPlayer, 1, 0x2EE, 0);
         this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED;
         if (this->actor.xzDistToPlayer < 500.0f && relYawTowardsPlayer < 0x1388 &&
-            !(player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY)) {
+            !(player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) && !(player->swallowed)) {
             EnMb_SetupSpearPrepareAndCharge(this);
         }
     } else {
@@ -1278,13 +1283,13 @@ void EnMb_ClubWaitPlayerNear(EnMb* this, PlayState* play) {
 
     SkelAnime_Update(&this->skelAnime);
     if (Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) < this->playerDetectionRange &&
-        !(player->stateFlags1 & PLAYER_STATE1_DAMAGED) && ABS(relYawFromPlayer) < 0x3E80) {
+        !(player->stateFlags1 & PLAYER_STATE1_DAMAGED) && ABS(relYawFromPlayer) < 0x3E80 && !(player->swallowed)) {
         // Add a height check to the Moblin's Club attack when Enemy Randomizer is on.
         // Without the height check, the Moblin will attack (and play the sound effect) a lot even though
         // the Moblin is very far away from the player in vertical rooms (like the first room in Deku Tree).
         s8 enemyRando = CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0);
         if (!enemyRando || (enemyRando && this->actor.yDistToPlayer <= 100.0f && this->actor.yDistToPlayer >= -100.0f &&
-                            !(player->stateFlags2 & PLAYER_STATE2_GRABBING_DYNAPOLY) && !(player->swallowed))) {
+                            !(player->stateFlags2 & PLAYER_STATE2_GRABBING_DYNAPOLY))) {
             EnMb_SetupClubAttack(this);
         }
     }

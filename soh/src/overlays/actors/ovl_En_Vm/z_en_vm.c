@@ -197,8 +197,9 @@ void EnVm_Wait(EnVm* this, PlayState* play) {
 
             dist = this->beamSightRange - this->actor.xzDistToPlayer;
 
+            // Keep scanning instead of locking on while Link is swallowed by a Like-Like
             if (this->actor.xzDistToPlayer <= this->beamSightRange && ABS(headRot) <= 0x2710 && pitch >= 0xE38 &&
-                this->actor.yDistToPlayer <= 80.0f && this->actor.yDistToPlayer >= -160.0f) {
+                this->actor.yDistToPlayer <= 80.0f && this->actor.yDistToPlayer >= -160.0f && !player->swallowed) {
                 Math_SmoothStepToS(&this->beamRot.x, pitch, 10, 0xFA0, 0);
                 if (Math_SmoothStepToS(&this->headRotY, this->actor.yawTowardsPlayer - this->actor.shape.rot.y, 1,
                                        (ABS((s16)(dist * 180.0f)) / 3) + 0xFA0, 0) <= 5460) {
@@ -218,6 +219,14 @@ void EnVm_Wait(EnVm* this, PlayState* play) {
             SkelAnime_Update(&this->skelAnime);
             return;
         case 1:
+            if (player->swallowed) {
+                // Abort the wind-up and go back to scanning
+                this->skelAnime.startFrame = this->skelAnime.curFrame = this->skelAnime.endFrame;
+                this->unk_25E = this->unk_260 = 0;
+                this->timer = 10;
+                this->skelAnime.playSpeed = 1.0f;
+                return;
+            }
             break;
         default:
             return;
@@ -281,7 +290,7 @@ void EnVm_Attack(EnVm* this, PlayState* play) {
         }
     }
 
-    if (this->beamRot.x < 0xAAA || this->timer == 0) {
+    if (this->beamRot.x < 0xAAA || this->timer == 0 || player->swallowed) {
         Math_SmoothStepToF(&this->beamScale.x, 0.0f, 1.0f, 0.03f, 0.0f);
         this->unk_260 = 0;
 
@@ -548,7 +557,7 @@ void EnVm_Draw(Actor* thisx, PlayState* play2) {
         gSPSegment(POLY_XLU_DISP++, 0x08, SEGMENTED_TO_VIRTUAL(D_80B2EB88[(play->gameplayFrames + 4) % 8]));
         gSPDisplayList(POLY_XLU_DISP++, gEffEnemyDeathFlameDL);
     }
-    gSPSegment(POLY_OPA_DISP++, 0x08, func_80094E78(play->state.gfxCtx, 0, this->beamTexScroll));
+    gSPSegment(POLY_OPA_DISP++, 0x08, Gfx_TexScrollEx(play->state.gfxCtx, 0, this->beamTexScroll, 0, 0, 0, 0xC));
     Matrix_Translate(this->beamPos1.x, this->beamPos1.y, this->beamPos1.z, MTXMODE_NEW);
     Matrix_RotateZYX(this->beamRot.x, this->beamRot.y, this->beamRot.z, MTXMODE_APPLY);
     Matrix_Scale(this->beamScale.x * 0.1f, this->beamScale.x * 0.1f, this->beamScale.z * 0.0015f, MTXMODE_APPLY);

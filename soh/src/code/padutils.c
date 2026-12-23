@@ -148,4 +148,31 @@ void PadUtils_UpdateRelRXY(Input* input) {
 
     PadUtils_SetRelRXY(input, relX, relY);
 }
+
+#define STICK_RAMP_START 0.2f // Speed on the first update of a press, so a tap makes a small adjustment
+#define STICK_RAMP_UPDATES 4  // Full speed is reached on this update (20 updates per second)
+
+/**
+ * Speed multiplier for one stick axis that starts low and builds to 1.0f while the axis is held in one direction.
+ * Meant for keys, which always read as a fully tilted stick. Letting go, reversing, or skipping a frame starts over.
+ * Calling it again on the same frame returns the same result.
+ */
+f32 PadUtils_UpdateStickRamp(StickRamp* ramp, s32 value, u32 frame) {
+    s8 dir = (value > 0) - (value < 0);
+
+    if (dir == 0) {
+        ramp->updates = 0;
+    } else if ((dir != ramp->dir) || (ramp->updates == 0) || ((frame - ramp->lastFrame) > 1)) {
+        ramp->updates = 1;
+    } else if ((frame != ramp->lastFrame) && (ramp->updates < STICK_RAMP_UPDATES)) {
+        ramp->updates++;
+    }
+    ramp->dir = dir;
+    ramp->lastFrame = frame;
+
+    if (dir == 0) {
+        return 1.0f;
+    }
+    return STICK_RAMP_START + (1.0f - STICK_RAMP_START) * (ramp->updates - 1) / (STICK_RAMP_UPDATES - 1);
+}
 // #endregion

@@ -67,6 +67,7 @@ AudioCollection::AudioCollection() {
         SEQUENCE_MAP_ENTRY(NA_BGM_GAME_OVER,                    "Game Over",                                "NA_BGM_GAME_OVER",               SEQ_FANFARE,      true,     true),
         SEQUENCE_MAP_ENTRY(NA_BGM_BOSS_CLEAR,                   "Boss Clear",                               "NA_BGM_BOSS_CLEAR",              SEQ_FANFARE,      true,     true),
         SEQUENCE_MAP_ENTRY(NA_BGM_ITEM_GET,                     "Obtain Item",                              "NA_BGM_ITEM_GET",                SEQ_FANFARE,      true,     true),
+        SEQUENCE_MAP_ENTRY(NA_BGM_FAKE_ITEM_GET,                "Obtain Item (Fake / Ice Trap)",            "NA_BGM_FAKE_ITEM_GET",           SEQ_FANFARE,      true,     false),
         SEQUENCE_MAP_ENTRY(NA_BGM_OPENING_GANON,                "Enter Ganondorf",                          "NA_BGM_OPENING_GANON",           SEQ_FANFARE,      true,     true),
         SEQUENCE_MAP_ENTRY(NA_BGM_HEART_GET,                    "Obtain Heart Container",                   "NA_BGM_HEART_GET",               SEQ_FANFARE,      true,     true),
         SEQUENCE_MAP_ENTRY(NA_BGM_OPEN_TRE_BOX,                 "Open Treasure Chest",                      "NA_BGM_OPEN_TRE_BOX",            SEQ_FANFARE,      true,     true),

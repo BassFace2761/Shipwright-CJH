@@ -38,6 +38,7 @@
 #include "settings.h"
 #include "soh/util.h"
 #include "fishsanity.h"
+#include "soh/Enhancements/ExtraTraps.h"
 #include "randomizerTypes.h"
 #include "soh/Notification/Notification.h"
 #include "soh/ObjectExtension/ObjectExtension.h"
@@ -4250,28 +4251,28 @@ CustomMessage Randomizer::GetRupeeMessage(u16 rupeeTextId) {
 void CreateTriforcePieceMessages() {
     CustomMessage TriforcePieceMessages[NUM_TRIFORCE_PIECE_MESSAGES] = {
 
-        { "You found a %yTriforce Piece%w!&%g[[current]]%w down, %c[[remaining]]%w to go. It's a start!",
+        { "You found a %yTriforce Piece%w!&That's %g[[current]]%w of %c[[required]]%w. It's a start!",
           "Ein %yTriforce-Splitter%w! Du hast&%g[[current]]%w von %c[[required]]%w gefunden. Es ist ein&Anfang!",
           "Vous trouvez un %yFragment de la&Triforce%w! Vous en avez %g[[current]]%w, il en&reste %c[[remaining]]%w à "
           "trouver. C'est un début!" },
 
-        { "You found a %yTriforce Piece%w!&%g[[current]]%w down, %c[[remaining]]%w to go. Progress!",
+        { "You found a %yTriforce Piece%w!&That's %g[[current]]%w of %c[[required]]%w. Progress!",
           "Ein %yTriforce-Splitter%w! Du hast&%g[[current]]%w von %c[[required]]%w gefunden. Es geht voran!",
           "Vous trouvez un %yFragment de la&Triforce%w! Vous en avez %g[[current]]%w, il en&reste %c[[remaining]]%w à "
           "trouver. Ça avance!" },
 
-        { "You found a %yTriforce Piece%w!&%g[[current]]%w down, %c[[remaining]]%w to go. Over half-way&there!",
+        { "You found a %yTriforce Piece%w!&That's %g[[current]]%w of %c[[required]]%w. Over half-way&there!",
           "Ein %yTriforce-Splitter%w! Du hast&schon %g[[current]]%w von %c[[required]]%w gefunden. Schon&über die "
           "Hälfte!",
           "Vous trouvez un %yFragment de la&Triforce%w! Vous en avez %g[[current]]%w, il en&reste %c[[remaining]]%w à "
           "trouver. Il en reste un&peu moins que la moitié!" },
 
-        { "You found a %yTriforce Piece%w!&%g[[current]]%w down, %c[[remaining]]%w to go. Almost done!",
+        { "You found a %yTriforce Piece%w!&That's %g[[current]]%w of %c[[required]]%w. Almost done!",
           "Ein %yTriforce-Splitter%w! Du hast&schon %g[[current]]%w von %c[[required]]%w gefunden. Fast&geschafft!",
           "Vous trouvez un %yFragment de la&Triforce%w! Vous en avez %g[[current]]%w, il en&reste %c[[remaining]]%w à "
           "trouver. C'est presque&terminé!" },
 
-        { "You completed the %yTriforce of&Courage%w! %gGG%w!",
+        { "That's %g[[current]]%w of %c[[required]]%w! You completed&the %yTriforce of Courage%w! %gGG%w!",
           "Das %yTriforce des Mutes%w! Du hast&alle Splitter gefunden. %gGut gemacht%w!",
           "Vous avez complété la %yTriforce&du Courage%w! %gFélicitations%w!" },
 
@@ -4827,6 +4828,131 @@ CustomMessage Randomizer::GetIceTrapMessage() {
     };
 
     CustomMessage msg;
+
+    // With Extra Traps on, decide now which trap this is so the text matches it. English only for now; the same line
+    // is used for every language.
+    const AltTrapType trapVariant = ExtraTraps_PreRollTrap();
+    if (trapVariant != ADD_TRAP_MAX && trapVariant != ADD_ICE_TRAP) {
+        static const std::vector<const char*> burnTrapMessages = {
+            "Ganondorf used #Flamethrower#!&It's #super effective#!",
+            "Ganondorf used #Ember#!&@ was #burned#!",
+            "Is it just me, or is it getting #hot# in here?",
+            "#Fire# in the hole!",
+            "@ is #on fire# today! Literally.",
+            "This item has been #flame-broiled# for your convenience.",
+            "#Stop, drop and roll#, @!",
+        };
+        static const std::vector<const char*> shockTrapMessages = {
+            "Ganondorf used #Thunderbolt#!&It's #super effective#!",
+            "Ganondorf used #Thunder Wave#!&@ is #paralyzed#! It may be unable to move!",
+            "#Shocking#, isn't it?",
+            "Don't touch the #exposed wires#, @.",
+            "That's a lot of #volts# for one rupee.",
+            "@ is feeling #positively charged#!",
+        };
+        static const std::vector<const char*> knockTrapMessages = {
+            "Ganondorf used #Whirlwind#!&@ was #blown away#!",
+            "#Back off#, @!",
+            "Ganondorf used #Dragon Tail#!",
+            "This item comes with #free shipping#. Of @.",
+            "Personal space, @. #Personal space#.",
+        };
+        static const std::vector<const char*> speedTrapMessages = {
+            "Ganondorf used #String Shot#!&@'s #speed fell#!",
+            "Ganondorf used #Scary Face#!&@'s #speed harshly fell#!",
+            "Have you tried #walking it off#?",
+            "#Slow and steady# wins the race, @.",
+            "Welcome to #molasses mode#.",
+            "Your #shoes# are on the wrong feet.",
+        };
+        static const std::vector<const char*> bombTrapMessages = {
+            "Ganondorf used #Explosion#!",
+            "Ganondorf used #Self-Destruct#!&...wait, that's not his bomb.",
+            "#Tick, tick, tick#...",
+            "This item will #self-destruct# in 3...",
+            "You've got a #blast# coming, @!",
+            "@, I think you should #move#.",
+        };
+        static const std::vector<const char*> voidTrapMessages = {
+            "Ganondorf used #Roar#!&@ #fled# from battle!",
+            "Ganondorf used #Whirlpool#!&@ was #swept away#!",
+            "Let's try that #one more time#.",
+            "#Back to the start#, @.",
+            "Mind the #void#, @.",
+            "Have you tried #turning it off and on again#?",
+        };
+        static const std::vector<const char*> ammoTrapMessages = {
+            "Ganondorf used #Thief#!&He #stole half your ammo#!",
+            "Ganondorf used #Knock Off#!",
+            "A #Business Scrub# took a cut of your supplies.",
+            "#Taxes#, @. Everyone has to pay them.",
+            "Your #quiver# feels a little light.",
+            "Hope you weren't #saving those#.",
+        };
+        static const std::vector<const char*> killTrapMessages = {
+            "Ganondorf used #Fissure#!&It's a #one-hit KO#!",
+            "Ganondorf used #Guillotine#!&It's a #one-hit KO#!",
+            "Ganondorf used #Sheer Cold#!&...no wait, #it's worse#.",
+            "Got a #fairy#, @?",
+            "@ has #fallen#. Hope you saved.",
+            "#Game over#, man. Game over!",
+        };
+        static const std::vector<const char*> teleportTrapMessages = {
+            "Ganondorf used #Teleport#!&@ #fled# from battle!",
+            "Ganondorf used #Fly#!&...and took @ with him.",
+            "#Beam me up#, @.",
+            "Hope you remember #where you were#.",
+            "Your #map# is about to be very wrong.",
+            "@ #warped# to a place #far, far away#!",
+        };
+
+        const std::vector<const char*>* pool = &burnTrapMessages;
+        const char* color = QM_RED;
+        switch (trapVariant) {
+            case ADD_BURN_TRAP:
+                pool = &burnTrapMessages;
+                color = QM_RED;
+                break;
+            case ADD_SHOCK_TRAP:
+                pool = &shockTrapMessages;
+                color = QM_YELLOW;
+                break;
+            case ADD_KNOCK_TRAP:
+                pool = &knockTrapMessages;
+                color = QM_GREEN;
+                break;
+            case ADD_SPEED_TRAP:
+                pool = &speedTrapMessages;
+                color = QM_LBLUE;
+                break;
+            case ADD_BOMB_TRAP:
+                pool = &bombTrapMessages;
+                color = QM_RED;
+                break;
+            case ADD_VOID_TRAP:
+                pool = &voidTrapMessages;
+                color = QM_PINK;
+                break;
+            case ADD_AMMO_TRAP:
+                pool = &ammoTrapMessages;
+                color = QM_YELLOW;
+                break;
+            case ADD_KILL_TRAP:
+                pool = &killTrapMessages;
+                color = QM_RED;
+                break;
+            case ADD_TELEPORT_TRAP:
+                pool = &teleportTrapMessages;
+                color = QM_PINK;
+                break;
+            default:
+                break;
+        }
+        const char* line = RandomElement(*pool);
+        msg = CustomMessage(line, line, line, { color, color, color });
+        msg.AutoFormat();
+        return msg;
+    }
 
     if (CVarGetInteger(CVAR_GENERAL("LetItSnow"), 0)) {
         msg = CustomMessage(

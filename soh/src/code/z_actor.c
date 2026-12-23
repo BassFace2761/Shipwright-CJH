@@ -3441,6 +3441,7 @@ Actor* Actor_Spawn(ActorContext* actorCtx, PlayState* play, s16 actorId, f32 pos
     gSegments[6] = temp;
 
     GameInteractor_ExecuteOnActorSpawn(actor);
+    FrameInterpolation_DontInterpolateChild(actor);
 
     return actor;
 }
@@ -4814,10 +4815,19 @@ u8 Actor_ApplyDamage(Actor* actor) {
     return actor->colChkInfo.health;
 }
 
+// SOH [Enhancement] Faster Din's Fire: its hits don't freeze enemies. Din's Fire's hit "damage" value doubles as the
+// freeze length (up to ~45 frames), which is what paused everything around Link.
+static s32 Actor_IsFastDinsHit(ColliderInfo* colInfo) {
+    Collider* hitter = colInfo->acHit;
+
+    return (hitter != NULL) && (hitter->actor != NULL) && (hitter->actor->id == ACTOR_MAGIC_FIRE) &&
+           (hitter->actor->params != 0);
+}
+
 void Actor_SetDropFlag(Actor* actor, ColliderInfo* colInfo, s32 freezeFlag) {
     if (colInfo->acHitInfo == NULL) {
         actor->dropFlag = 0x00;
-    } else if (freezeFlag && (colInfo->acHitInfo->toucher.dmgFlags & 0x10060000)) {
+    } else if (freezeFlag && (colInfo->acHitInfo->toucher.dmgFlags & 0x10060000) && !Actor_IsFastDinsHit(colInfo)) {
         actor->freezeTimer = colInfo->acHitInfo->toucher.damage;
         actor->dropFlag = 0x00;
     } else if (colInfo->acHitInfo->toucher.dmgFlags & 0x0800) {
@@ -4853,7 +4863,8 @@ void Actor_SetDropFlagJntSph(Actor* actor, ColliderJntSph* jntSph, s32 freezeFla
         curColInfo = &jntSph->elements[i].info;
         if (curColInfo->acHitInfo == NULL) {
             flag = 0x00;
-        } else if (freezeFlag && (curColInfo->acHitInfo->toucher.dmgFlags & 0x10060000)) {
+        } else if (freezeFlag && (curColInfo->acHitInfo->toucher.dmgFlags & 0x10060000) &&
+                   !Actor_IsFastDinsHit(curColInfo)) {
             actor->freezeTimer = curColInfo->acHitInfo->toucher.damage;
             flag = 0x00;
         } else if (curColInfo->acHitInfo->toucher.dmgFlags & 0x0800) {

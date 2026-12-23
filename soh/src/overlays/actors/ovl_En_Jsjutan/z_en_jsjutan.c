@@ -5,6 +5,7 @@
  */
 
 #include "z_en_jsjutan.h"
+#include "soh/frame_interpolation.h"
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
 #include "soh/ResourceManagerHelpers.h"
 
@@ -395,6 +396,20 @@ void EnJsjutan_Draw(Actor* thisx, PlayState* play2) {
     }
 
     func_80A89A6C(this, play);
+
+    // The carpet and its shadow are waved on the CPU each frame, which matrix interpolation can't reach:
+    // blend their vertices between the last two poses like skinned limbs
+    if (play->gameplayFrames % 2 != 0) {
+        FrameInterpolation_RecordSkinnedLimb(&this->unk_168, ResourceMgr_LoadVtxByName(SEGMENTED_TO_VIRTUAL(sCarpetOddVtx)),
+                                             ARRAY_COUNT(D_80A8EE10));
+        FrameInterpolation_RecordSkinnedLimb(&this->shadowAlpha, ResourceMgr_LoadVtxByName(SEGMENTED_TO_VIRTUAL(gShadowOddVtx)),
+                                             ARRAY_COUNT(D_80A8EE10));
+    } else {
+        FrameInterpolation_RecordSkinnedLimb(&this->unk_168, ResourceMgr_LoadVtxByName(SEGMENTED_TO_VIRTUAL(sCarpetEvenVtx)),
+                                             ARRAY_COUNT(D_80A8EE10));
+        FrameInterpolation_RecordSkinnedLimb(&this->shadowAlpha, ResourceMgr_LoadVtxByName(SEGMENTED_TO_VIRTUAL(sShadowEvenVtx)),
+                                             ARRAY_COUNT(D_80A8EE10));
+    }
 
     if (this->unk_164) {
         this->unk_164 = false;

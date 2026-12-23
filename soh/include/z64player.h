@@ -879,6 +879,10 @@ typedef struct Player {
                  u8 swallowed;
                  Actor* boomTargets[5];
                  u8 boomTargetCount;
+                 f32 jumpSlashSpeed; // Target Jump Slash: XZ speed held for the whole jump (0 = off).
+                 struct Actor* fastDinsFire; // Faster Din's Fire: the spell, held at Link's hands until the slam releases it.
+                 u8 fastDinsRecoveryTimer; // Faster Din's Fire: frames since the slam, used to speed up recovery
+                 u8 boomAimFrames; // Frames spent aiming the boomerang; targets are only picked up once aiming settles.
 
     /* 0x084F */ union {
         s8 actionVar1;

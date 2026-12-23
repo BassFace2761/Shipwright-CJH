@@ -347,7 +347,8 @@ void EnBili_FloatIdle(EnBili* this, PlayState* play) {
         this->timer = 32;
     }
 
-    if ((this->actor.xzDistToPlayer < 160.0f) && (fabsf(this->actor.yDistToPlayer) < 45.0f)) {
+    if ((this->actor.xzDistToPlayer < 160.0f) && (fabsf(this->actor.yDistToPlayer) < 45.0f) &&
+        !GET_PLAYER(play)->swallowed) {
         EnBili_SetupApproachPlayer(this);
     }
 }
@@ -430,7 +431,8 @@ void EnBili_ApproachPlayer(EnBili* this, PlayState* play) {
         this->timer = 32;
     }
 
-    if (this->actor.xzDistToPlayer > 200.0f) {
+    // Drift back to idle floating while Link is swallowed by a Like-Like
+    if ((this->actor.xzDistToPlayer > 200.0f) || GET_PLAYER(play)->swallowed) {
         EnBili_SetupFloatIdle(this);
     }
 }

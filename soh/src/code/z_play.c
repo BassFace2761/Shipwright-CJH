@@ -435,7 +435,7 @@ void Play_Init(GameState* thisx) {
     GameOver_Init(play);
     SoundSource_InitAll(play);
     Effect_InitContext(play);
-    EffectSs_InitInfo(play, 0x55);
+    EffectSs_InitInfo(play, EFFECT_SS_TABLE_SIZE);
     CollisionCheck_InitContext(play, &play->colChkCtx);
     AnimationContext_Reset(&play->animationCtx);
     func_8006450C(play, &play->csCtx);

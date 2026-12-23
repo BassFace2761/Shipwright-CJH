@@ -3,6 +3,7 @@
 #include "soh/Enhancements/randomizer/3drando/random.hpp"
 #include "soh/Notification/Notification.h"
 #include "soh/OTRGlobals.h"
+#include "soh/Enhancements/ExtraTraps.h"
 
 extern "C" {
 #include "variables.h"
@@ -16,21 +17,10 @@ GetItemEntry ItemTable_RetrieveEntry(s16 modIndex, s16 getItemID);
 #define CVAR_EXTRA_TRAPS_DEFAULT 0
 #define CVAR_EXTRA_TRAPS_VALUE CVarGetInteger(CVAR_EXTRA_TRAPS_NAME, CVAR_EXTRA_TRAPS_DEFAULT)
 
-typedef enum {
-    ADD_ICE_TRAP,
-    ADD_BURN_TRAP,
-    ADD_SHOCK_TRAP,
-    ADD_KNOCK_TRAP,
-    ADD_SPEED_TRAP,
-    ADD_BOMB_TRAP,
-    ADD_VOID_TRAP,
-    ADD_AMMO_TRAP,
-    ADD_KILL_TRAP,
-    ADD_TELEPORT_TRAP,
-    ADD_TRAP_MAX
-} AltTrapType;
 
 static AltTrapType roll = ADD_TRAP_MAX;
+// Set when the text box already decided the trap (see ExtraTraps_PreRollTrap)
+static AltTrapType preRolled = ADD_TRAP_MAX;
 static int statusTimer = -1;
 static int eventTimer = -1;
 
@@ -59,12 +49,31 @@ std::vector<AltTrapType> getEnabledAddTraps() {
     return enabledAddTraps;
 };
 
-static void RollRandomTrap(uint32_t seed) {
+static AltTrapType RollTrapType(uint32_t seed) {
     uint32_t finalSeed = seed + (IS_RANDO ? Rando::Context::GetInstance()->GetSeed()
                                           : static_cast<uint32_t>(gSaveContext.ship.stats.fileCreatedAt));
     Random_Init(finalSeed);
+    return RandomElement(getEnabledAddTraps());
+}
 
-    roll = RandomElement(getEnabledAddTraps());
+AltTrapType ExtraTraps_PreRollTrap() {
+    if (!CVAR_EXTRA_TRAPS_VALUE || gPlayState == nullptr) {
+        preRolled = ADD_TRAP_MAX;
+        return ADD_TRAP_MAX;
+    }
+    Player* player = GET_PLAYER(gPlayState);
+    preRolled = RollTrapType(gPlayState->sceneNum + player->getItemEntry.drawItemId);
+    return preRolled;
+}
+
+static void RollRandomTrap(uint32_t seed) {
+    if (preRolled != ADD_TRAP_MAX) {
+        // The text box already announced this one
+        roll = preRolled;
+        preRolled = ADD_TRAP_MAX;
+    } else {
+        roll = RollTrapType(seed);
+    }
     switch (roll) {
         case ADD_ICE_TRAP:
             GameInteractor::RawAction::FreezePlayer();

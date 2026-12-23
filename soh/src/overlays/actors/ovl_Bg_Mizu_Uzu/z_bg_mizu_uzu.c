@@ -9,6 +9,12 @@
 
 #define FLAGS 0
 
+#define UZU_SPIN_SPEED 0x1C0      // yaw added per frame
+#define UZU_BLADE_LENGTH 283.0f   // reach of the collision's four blades from the center
+#define UZU_BLADE_HEIGHT 455.0f   // the blades hang this far down from the actor
+#define UZU_PUSH_RADIUS 240.0f    // the push stops growing past here (the rooms' walls)
+#define UZU_PLAYER_CHECK_Y 26.0f  // height of the player's wall check, which is what the blades hit
+
 void BgMizuUzu_Init(Actor* thisx, PlayState* play);
 void BgMizuUzu_Destroy(Actor* thisx, PlayState* play);
 void BgMizuUzu_Update(Actor* thisx, PlayState* play);
@@ -54,16 +60,41 @@ void BgMizuUzu_Destroy(Actor* thisx, PlayState* play) {
     DynaPoly_DeleteBgActor(play, &play->colCtx.dyna, this->dyna.bgId);
 }
 
+// SOH [Enhancement] Carries Link around the center at the speed the blades turn, in place of being hit by the blades.
+static void BgMizuUzu_PushPlayerInCircle(BgMizuUzu* this, PlayState* play) {
+    Player* player = GET_PLAYER(play);
+    Vec3f* center = &this->dyna.actor.world.pos;
+    f32 dx = player->actor.world.pos.x - center->x;
+    f32 dz = player->actor.world.pos.z - center->z;
+    f32 dist = sqrtf(SQ(dx) + SQ(dz));
+    f32 checkY = player->actor.world.pos.y + UZU_PLAYER_CHECK_Y;
+
+    if ((player->currentBoots == PLAYER_BOOTS_IRON) || player->swallowed || (player->actor.yDistToWater <= 0.0f) ||
+        (dist > UZU_BLADE_LENGTH) || (checkY > center->y) || (checkY < center->y - UZU_BLADE_HEIGHT)) {
+        return;
+    }
+
+    // Half a step of spin on top of the tangent makes each push end on the same circle it started on.
+    player->pushedYaw = Math_Atan2S(dz, dx) + 0x4000 + (UZU_SPIN_SPEED / 2);
+    // The player's update slows the push by up to 1 per frame, so step by more than that.
+    Math_StepToF(&player->pushedSpeed, CLAMP_MAX(dist, UZU_PUSH_RADIUS) * (UZU_SPIN_SPEED * (M_PI / 0x8000)), 2.0f);
+}
+
 void func_8089F788(BgMizuUzu* this, PlayState* play) {
     Actor* thisx = &this->dyna.actor;
+    s32 circularCurrent = CVarGetInteger(CVAR_ENHANCEMENT("CircularWhirlpools"), 0);
 
-    if (GET_PLAYER(play)->currentBoots == PLAYER_BOOTS_IRON) {
+    if (circularCurrent) {
+        BgMizuUzu_PushPlayerInCircle(this, play);
+    }
+
+    if (circularCurrent || (GET_PLAYER(play)->currentBoots == PLAYER_BOOTS_IRON)) {
         func_8003EBF8(play, &play->colCtx.dyna, this->dyna.bgId);
     } else {
         func_8003EC50(play, &play->colCtx.dyna, this->dyna.bgId);
     }
     Audio_PlayActorSound2(thisx, NA_SE_EV_WATER_CONVECTION - SFX_FLAG);
-    thisx->shape.rot.y += 0x1C0;
+    thisx->shape.rot.y += UZU_SPIN_SPEED;
 }
 
 void BgMizuUzu_Update(Actor* thisx, PlayState* play) {

@@ -1405,6 +1405,13 @@ void SohInputEditorWindow::DrawCameraControlPanel() {
                  CheckboxOptions()
                      .Color(THEME_COLOR)
                      .Tooltip("Prevents the C-Up view from auto-centering, allowing for Gyro Aiming"));
+    CVarCheckbox("Gradual Aim Speed", CVAR_SETTING("Controls.GradualAimSpeed"),
+                 CheckboxOptions()
+                     .Color(THEME_COLOR)
+                     .Tooltip("Aiming starts slow and builds to full speed over about 0.2 seconds while a direction is "
+                              "held, so tapping a key makes a small adjustment. Meant for keyboards; also affects "
+                              "analog sticks.\n"
+                              "Applies to:\n-First-Person/C-Up view\n-Weapon Aiming"));
     if (CVarCheckbox("Enable Custom Aiming/First-Person sensitivity",
                      CVAR_SETTING("FirstPersonCameraSensitivity.Enabled"), CheckboxOptions().Color(THEME_COLOR))) {
         if (!CVarGetInteger(CVAR_SETTING("FirstPersonCameraSensitivity.Enabled"), 0)) {
@@ -1443,6 +1450,12 @@ void SohInputEditorWindow::DrawCameraControlPanel() {
     CVarCheckbox(
         "Invert Camera Y Axis", CVAR_SETTING("FreeLook.InvertYAxis"),
         CheckboxOptions().Color(THEME_COLOR).DefaultValue(true).Tooltip("Inverts the Camera Y Axis in:\n-Free look"));
+    CVarCheckbox("Gradual Free Look Speed", CVAR_SETTING("FreeLook.GradualSpeed"),
+                 CheckboxOptions()
+                     .Color(THEME_COLOR)
+                     .Tooltip("The free look camera starts slow and builds to full speed over about 0.2 seconds while a "
+                              "direction is held, so tapping a key moves it less. Meant for keyboards; also affects "
+                              "analog sticks. Mouse movement is unchanged."));
     CVarSliderFloat("Third-Person Horizontal Sensitivity: ", CVAR_SETTING("FreeLook.CameraSensitivity.X"),
                     FloatSliderOptions()
                         .Color(THEME_COLOR)

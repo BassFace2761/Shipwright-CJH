@@ -443,8 +443,6 @@ Gfx** sPlayerDListGroups[PLAYER_MODELTYPE_MAX] = {
     sPlayerWaistDLs,                  // PLAYER_MODELTYPE_WAIST
 };
 
-Vec3f gHookshotReticleTarget = { 0.0f, 0.0f, 0.0f };
-u8 gHookshotHasReticleTarget = 0;
 
 Gfx gCullBackDList[] = {
     gsSPSetGeometryMode(G_CULL_BACK),
@@ -516,7 +514,9 @@ s32 Player_InBlockingCsMode(PlayState* play, Player* this) {
     return (this->stateFlags1 & (PLAYER_STATE1_DEAD | PLAYER_STATE1_IN_CUTSCENE)) || (this->csAction != 0) ||
            (play->transitionTrigger == TRANS_TRIGGER_START) || (this->stateFlags1 & PLAYER_STATE1_LOADING) ||
            (this->stateFlags3 & PLAYER_STATE3_FLYING_WITH_HOOKSHOT) ||
-           ((gSaveContext.magicState != MAGIC_STATE_IDLE) && (Player_ActionToMagicSpell(this, this->itemAction) >= 0));
+           ((gSaveContext.magicState != MAGIC_STATE_IDLE) && (Player_ActionToMagicSpell(this, this->itemAction) >= 0) &&
+            // Faster Din's Fire: Link stays vulnerable (and enemies keep acting) while casting
+            !(CVarGetInteger(CVAR_ENHANCEMENT("FasterDins"), 0) && (this->itemAction == PLAYER_IA_DINS_FIRE)));
 }
 
 s32 Player_InCsMode(PlayState* play) {
@@ -613,7 +613,7 @@ void Player_SetModels(Player* this, s32 modelGroup) {
     this->rightHandType = gPlayerModelTypes[modelGroup][PLAYER_MODELGROUPENTRY_RIGHT_HAND];
 
     // --- GOLD GAUNTLETS OVERRIDE: Shield on Arm ---
-    if (Player_GetStrength() == PLAYER_STR_GOLD_G) {
+    if (Player_HasEnhancedGoldGauntlets()) {
         if (modelGroup == PLAYER_MODELGROUP_BGS || modelGroup == PLAYER_MODELGROUP_HAMMER) {
             this->rightHandType = PLAYER_MODELTYPE_RH_SHIELD;
         }
@@ -643,10 +643,14 @@ void Player_SetModels(Player* this, s32 modelGroup) {
     this->sheathType = gPlayerModelTypes[modelGroup][PLAYER_MODELGROUPENTRY_SHEATH];
 
     // --- GOLD GAUNTLETS OVERRIDE: Adjust Sheath ---
-    if (Player_GetStrength() == PLAYER_STR_GOLD_G) {
-        if (modelGroup == PLAYER_MODELGROUP_BGS || modelGroup == PLAYER_MODELGROUP_HAMMER) {
-            // Use SHEATH_17 (Shield removed from back, Sheath on back)
+    if (Player_HasEnhancedGoldGauntlets()) {
+        if (modelGroup == PLAYER_MODELGROUP_BGS) {
+            // Shield moves to the arm and the Biggoron's Sword is in hand: empty sheath on the back.
             this->sheathType = PLAYER_MODELTYPE_SHEATH_17;
+        } else if (modelGroup == PLAYER_MODELGROUP_HAMMER) {
+            // Shield moves to the arm but the sword never left the sheath: sword + sheath on the back.
+            // (Swordless is handled at draw time by Player_ApplySwordlessSheath.)
+            this->sheathType = PLAYER_MODELTYPE_SHEATH_16;
         }
     }
     // ----------------------------------------------
@@ -693,7 +697,7 @@ void Player_SetModelGroup(Player* this, s32 modelGroup) {
     }
 
     // --- GOLD GAUNTLETS OVERRIDE: Stance & Animation ---
-    if (Player_GetStrength() == PLAYER_STR_GOLD_G) {
+    if (Player_HasEnhancedGoldGauntlets()) {
         if (modelGroup == PLAYER_MODELGROUP_BGS || modelGroup == PLAYER_MODELGROUP_HAMMER) {
             this->modelAnimType = PLAYER_ANIMTYPE_1; // Force one-handed sword/shield stance
         }
@@ -827,6 +831,16 @@ s32 Player_GetStrength(void) {
     }
 }
 
+// "Enhanced Golden Gauntlets": one-handed Biggoron's Sword and Hammer, Hammer underwater, and more.
+s32 Player_HasEnhancedGoldGauntlets(void) {
+    return CVarGetInteger(CVAR_ENHANCEMENT("SuperGoldGauntlets"), 0) && (Player_GetStrength() == PLAYER_STR_GOLD_G);
+}
+
+// "Enhanced Iron Boots": faster sinking, melee weapons and the A button usable underwater.
+s32 Player_HasEnhancedIronBoots(Player* this) {
+    return CVarGetInteger(CVAR_ENHANCEMENT("SuperIronBoots"), 0) && (this->currentBoots == PLAYER_BOOTS_IRON);
+}
+
 u8 Player_GetMask(PlayState* play) {
     Player* this = GET_PLAYER(play);
 
@@ -861,6 +875,28 @@ s32 Player_ActionToMagicSpell(Player* this, s32 actionParam) {
     } else {
         return -1;
     }
+}
+
+// Third-Person Aiming: using a ranged item (bow, slingshot, hookshot, boomerang) without Z-targeting puts Link in
+// Z-parallel with the item readied instead of first person. He strafes like he does when aiming at a lock-on target,
+// with an over-the-shoulder camera; the right stick aims using the first-person aiming sensitivity and axis settings,
+// and turns Link with it. The latch is set when aiming starts and cleared by z_player.c when it ends.
+static u8 sThirdPersonAimLatch = false;
+
+void Player_SetThirdPersonAimLatch(u8 active) {
+    sThirdPersonAimLatch = active;
+}
+
+u8 Player_GetThirdPersonAimLatch(void) {
+    return sThirdPersonAimLatch;
+}
+
+s32 Player_IsThirdPersonAiming(PlayState* play, Player* this) {
+    return sThirdPersonAimLatch && CVarGetInteger(CVAR_ENHANCEMENT("ThirdPersonAiming"), 0) &&
+           (this->actor.category == ACTORCAT_PLAYER) && (this->focusActor == NULL) &&
+           (this->stateFlags1 & PLAYER_STATE1_PARALLEL) &&
+           (this->stateFlags1 & (PLAYER_STATE1_ITEM_IN_HAND | PLAYER_STATE1_USING_BOOMERANG)) &&
+           (this->unk_834 != 0) && !(this->stateFlags1 & PLAYER_STATE1_ON_HORSE) && (play->shootingGalleryStatus == 0);
 }
 
 s32 Player_HoldsHookshot(Player* this) {
@@ -913,7 +949,7 @@ s32 Player_GetMeleeWeaponHeld(Player* this) {
 
 s32 Player_HoldsTwoHandedWeapon(Player* this) {
     if ((this->heldItemAction >= PLAYER_IA_SWORD_BIGGORON) && (this->heldItemAction <= PLAYER_IA_HAMMER) &&
-        (Player_GetStrength() != PLAYER_STR_GOLD_G)) {
+        (!Player_HasEnhancedGoldGauntlets())) {
         return 1;
     } else {
         return 0;
@@ -968,15 +1004,43 @@ return_neg:
     return -1;
 }
 
+// #region SOH [Enhancement] Remake Environmental Damage
+/**
+ * Whether the player has been submerged for longer than a full-depth dive with their current scale takes.
+ * A dive all the way down and back up keeps Link under for about 3, 6.5 or 10 seconds. These allow a little more.
+ */
+s32 Player_IsOutOfDiveTime(Player* this) {
+    static const u16 sDiveTimes[] = {
+        80,  // No scale or Bronze Scale: 4 seconds
+        150, // Silver Scale: 7.5 seconds
+        220, // Gold Scale: 11 seconds
+    };
+    s32 scale = CUR_UPG_VALUE(UPG_SCALE);
+
+    return this->underwaterTimer > sDiveTimes[CLAMP_MAX(scale, ARRAY_COUNT(sDiveTimes) - 1)];
+}
+// #endregion
+
 s32 Player_GetEnvironmentalHazard(PlayState* play) {
     Player* this = GET_PLAYER(play);
     TextTriggerEntry* triggerEntry;
     s32 envHazard;
+    s32 remakeEnvDamage = CVarGetInteger(CVAR_ENHANCEMENT("RemakeEnvDamage"), 0);
+    s32 isDeepUnderwater;
+
+    if (remakeEnvDamage) {
+        // Iron Boots count from the moment Link is submerged, so underwater equipment works as soon as he lands.
+        // The damage itself waits for Player_IsOutOfDiveTime either way.
+        isDeepUnderwater = (this->underwaterTimer > 0) &&
+                           ((this->currentBoots == PLAYER_BOOTS_IRON) || Player_IsOutOfDiveTime(this));
+    } else {
+        isDeepUnderwater = (this->underwaterTimer > 80) &&
+                           ((this->currentBoots == PLAYER_BOOTS_IRON) || (this->underwaterTimer >= 300));
+    }
 
     if (play->roomCtx.curRoom.behaviorType2 == ROOM_BEHAVIOR_TYPE2_3) { // Room is hot
         envHazard = PLAYER_ENV_HAZARD_HOTROOM - 1;
-    } else if ((this->underwaterTimer > 80) &&
-               ((this->currentBoots == PLAYER_BOOTS_IRON) || (this->underwaterTimer >= 300))) { // Deep underwater
+    } else if (isDeepUnderwater) {
         envHazard = ((this->currentBoots == PLAYER_BOOTS_IRON) && (this->actor.bgCheckFlags & 1))
                         ? (PLAYER_ENV_HAZARD_UNDERWATER_FLOOR - 1)
                         : (PLAYER_ENV_HAZARD_UNDERWATER_FREE - 1);
@@ -996,7 +1060,7 @@ s32 Player_GetEnvironmentalHazard(PlayState* play) {
                CVarGetInteger(CVAR_ENHANCEMENT("DisableTunicWarningText"), 0) == 0)) ||
              (((envHazard == (PLAYER_ENV_HAZARD_UNDERWATER_FLOOR - 1)) ||
                (envHazard == (PLAYER_ENV_HAZARD_UNDERWATER_FREE - 1))) &&
-              (this->currentBoots == PLAYER_BOOTS_IRON) &&
+              (this->currentBoots == PLAYER_BOOTS_IRON) && (!remakeEnvDamage || Player_IsOutOfDiveTime(this)) &&
               (this->currentTunic != PLAYER_TUNIC_ZORA && CVarGetInteger(CVAR_CHEAT("SuperTunic"), 0) == 0 &&
                CVarGetInteger(CVAR_ENHANCEMENT("DisableTunicWarningText"), 0) == 0)))) {
             Message_StartTextbox(play, triggerEntry->textId, NULL);
@@ -1060,9 +1124,10 @@ void* sMouthTextures[] = {
 #endif
 
 Color_RGB8 sTunicColors[] = {
-    { 30, 105, 27 },
-    { 100, 20, 0 },
-    { 0, 60, 100 },
+    { 30, 105, 27 },   // PLAYER_TUNIC_KOKIRI
+    { 100, 20, 0 },    // PLAYER_TUNIC_GORON
+    { 0, 60, 100 },    // PLAYER_TUNIC_ZORA
+    { 230, 225, 210 }, // PLAYER_TUNIC_NONE: no tunic, show Link's off-white undershirt
 };
 
 Color_RGB8 sGauntletColors[] = {
@@ -1108,8 +1173,10 @@ void Player_DrawImpl(PlayState* play, void** skeleton, Vec3s* jointTable, s32 dL
     gSPSegment(POLY_OPA_DISP++, 0x09, SEGMENTED_TO_VIRTUAL(sMouthTextures[eyeIndex]));
 #endif
 
-    Vec3f sWhiteVec = { 255.0f, 255.0f, 255.0f };
     Color_RGB8 sTemp;
+    if (tunic < 0 || tunic > PLAYER_TUNIC_NONE) {
+        tunic = PLAYER_TUNIC_KOKIRI;
+    }
     color = &sTunicColors[tunic];
     if (tunic == PLAYER_TUNIC_KOKIRI && CVarGetInteger(CVAR_COSMETIC("Link.KokiriTunic.Changed"), 0)) {
         sTemp = CVarGetColor24(CVAR_COSMETIC("Link.KokiriTunic.Value"), sTunicColors[PLAYER_TUNIC_KOKIRI]);
@@ -1120,8 +1187,6 @@ void Player_DrawImpl(PlayState* play, void** skeleton, Vec3s* jointTable, s32 dL
     } else if (tunic == PLAYER_TUNIC_ZORA && CVarGetInteger(CVAR_COSMETIC("Link.ZoraTunic.Changed"), 0)) {
         sTemp = CVarGetColor24(CVAR_COSMETIC("Link.ZoraTunic.Value"), sTunicColors[PLAYER_TUNIC_ZORA]);
         color = &sTemp;
-    } else if (tunic == PLAYER_TUNIC_NONE) {
-        color = &sWhiteVec;
     }
 
     if (GameInteractor_Should(VB_APPLY_TUNIC_COLOR, true, data, color)) {
@@ -1293,6 +1358,65 @@ void func_8008F87C(PlayState* play, Player* this, SkelAnime* skelAnime, Vec3f* p
         }
     }
 }
+
+// #region SOH [Enhancement] Swordless sheath
+// True when the current age has no sword equipped. This reads the equipment, not the B button: the B button is
+// swapped to the bow/slingshot (or emptied) during the shooting galleries and horseback archery even though the sword
+// is still in the sheath, and Master Sword Shuffle / the Ganon fight clear both anyway.
+s32 Player_IsSwordless(void) {
+    return CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD) == EQUIP_VALUE_SWORD_NONE;
+}
+
+static s32 Player_IsBareSheathDL(Gfx* dl) {
+    return (dl == gLinkAdultSheathNearDL) || (dl == gLinkAdultSheathFarDL) || (dl == gLinkChildSheathNearDL) ||
+           (dl == gLinkChildSheathFarDL);
+}
+
+/**
+ * The vanilla sheath display lists assume a sword is always there: every "shield on back" list for adult Link has
+ * the Master Sword in it, and so does the child Hylian Shield one. With no sword equipped this picks the matching
+ * "sheath without sword" list instead, or hides the limb when the only thing left would be an empty sheath.
+ * There is no vanilla model of a shield on the back without the sheath, so a back-mounted Hylian/Mirror Shield
+ * still brings its (empty) sheath along.
+ */
+static void Player_ApplySwordlessSheath(Player* this, Gfx** dList) {
+    s32 shieldOnBack;
+    s32 modelAge;
+    Gfx* dl;
+
+    if (!Player_IsSwordless()) {
+        return;
+    }
+
+    shieldOnBack = (this->currentShield != PLAYER_SHIELD_NONE) &&
+                   ((this->sheathType == PLAYER_MODELTYPE_SHEATH_18) || (this->sheathType == PLAYER_MODELTYPE_SHEATH_19));
+
+    if (!shieldOnBack) {
+        // Shield in hand (or none): the limb would only be an empty sheath, or a sheath with a sword we don't have.
+        *dList = NULL;
+        return;
+    }
+
+    // Which model set the sheath is using (Equipment Always Visible can give child Link the adult set and vice versa).
+    modelAge = (s32)(this->sheathDLists - sPlayerDListGroups[this->sheathType]);
+    if ((modelAge < 0) || (modelAge > 1)) {
+        modelAge = gSaveContext.linkAge;
+    }
+
+    if ((modelAge == 1) && (this->currentShield == PLAYER_SHIELD_DEKU)) {
+        // Child model: there is a Deku-Shield-only list, so the sheath can go away entirely.
+        dl = sSheathWithoutSwordDLs[((PLAYER_SHIELD_MAX + 1) * 4) + modelAge + sDListsLodOffset];
+    } else {
+        dl = sSheathWithoutSwordDLs[(this->currentShield * 4) + modelAge + sDListsLodOffset];
+    }
+
+    if ((dl == NULL) || Player_IsBareSheathDL(dl)) {
+        *dList = NULL;
+    } else {
+        *dList = ResourceMgr_LoadGfxByName(dl);
+    }
+}
+// #endregion
 
 s32 Player_OverrideLimbDrawGameplayCommon(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* pos, Vec3s* rot,
                                           void* thisx) {
@@ -1484,14 +1608,9 @@ s32 Player_OverrideLimbDrawGameplayDefault(PlayState* play, s32 limbIndex, Gfx**
                 *dList = NULL;
             }
 
-            // --- ADULT NO SWORD OVERRIDE: Hide empty sheath ---
-            if (LINK_IS_ADULT && gSaveContext.equips.buttonItems[0] == ITEM_NONE) {
-                // Only hide if no shield is on the back, to prevent turning the shield invisible too!
-                if (this->currentShield == PLAYER_SHIELD_NONE || this->rightHandType == PLAYER_MODELTYPE_RH_SHIELD) {
-                    *dList = NULL; // Turn the sheath limb completely invisible
-                }
-            }
-            // --------------------------------------------------
+            // No sword equipped (either age): drop the sword from the sheath, or the sheath itself when nothing
+            // else is on the back.
+            Player_ApplySwordlessSheath(this, dList);
 
         } else if (limbIndex == PLAYER_LIMB_WAIST) {
 
@@ -1596,9 +1715,8 @@ void Player_UpdateShieldCollider(PlayState* play, Player* this, ColliderQuad* co
         COLTYPE_METAL,
     };
 
-    if (CVarGetInteger(CVAR_ENHANCEMENT("MetalDekuShield"), 0) && this->currentShield == PLAYER_SHIELD_DEKU) {
-        shieldColTypes[PLAYER_SHIELD_DEKU] = COLTYPE_METAL;
-    }
+    // Set every frame (not only when on) so turning the cheat back off restores the wooden shield.
+    shieldColTypes[PLAYER_SHIELD_DEKU] = CVarGetInteger(CVAR_CHEAT("MetalDekuShield"), 0) ? COLTYPE_METAL : COLTYPE_WOOD;
 
     if (this->stateFlags1 & PLAYER_STATE1_SHIELDING) {
         Vec3f quadDest[4];
@@ -1669,8 +1787,8 @@ void Player_DrawGetItemIceTrap(PlayState* play, Player* this, Vec3f* refPos, s32
             iceTrapScale += 0.2f;
         }
         gSPSegment(POLY_XLU_DISP++, 0x08,
-                   Gfx_TwoTexScroll(play->state.gfxCtx, 0, 0, (0 - play->gameplayFrames) % 128, 32, 32, 1, 0,
-                                    (play->gameplayFrames * -2) % 128, 32, 32));
+                   Gfx_TwoTexScrollEx(play->state.gfxCtx, 0, 0, (0 - play->gameplayFrames) % 128, 32, 32, 1, 0,
+                                      (play->gameplayFrames * -2) % 128, 32, 32, 0, -1, 0, -2));
 
         Matrix_Translate(0.0f, -40.0f, 0.0f, MTXMODE_APPLY);
         Matrix_Scale(iceTrapScale, iceTrapScale, iceTrapScale, MTXMODE_APPLY);
@@ -1746,15 +1864,20 @@ void func_80090A28(Player* this, Vec3f* vecs) {
     D_8012608C.x += 1200.0f;
     D_80126098.x = D_8012608C.x;
 
+    // vecs[0] is the trail (and the tip butterflies/torches/wall clanks check); vecs[1] and vecs[2] are the two hit
+    // quads, which were sized above from the caller's sMeleeWeaponLengths value. Use a local copy for the trail so
+    // the shared D_80126080 keeps the hit length instead of being left at the shorter trail length.
+    Vec3f trailTip = D_80126080;
+
     if (this->itemAction != PLAYER_IA_DEKU_STICK) {
         if (Player_HoldsBrokenKnife(this)) {
-            D_80126080.x = 1000.0f; // Visual length for the broken knife
+            trailTip.x = 1000.0f; // Visual length for the broken knife
         } else {
-            D_80126080.x = sMeleeWeaponTrailLengths[Player_GetMeleeWeaponHeld(this)];
+            trailTip.x = sMeleeWeaponTrailLengths[Player_GetMeleeWeaponHeld(this)];
         }
     }
 
-    Matrix_MultVec3f(&D_80126080, &vecs[0]);
+    Matrix_MultVec3f(&trailTip, &vecs[0]);
     Matrix_MultVec3f(&D_8012608C, &vecs[1]);
     Matrix_MultVec3f(&D_80126098, &vecs[2]);
 }
@@ -2020,49 +2143,74 @@ void Player_DrawBoomerangTargetArrow(PlayState* play, Actor* actor) {
 
 extern s32 func_808358F0(Player* this, PlayState* play);
 
-void Player_DrawHookshotReticle(PlayState* play, Player* this, f32 hookshotRange) {
-    static Vec3f D_801260C8 = { -500.0f, -100.0f, 0.0f };
+// Frames Link must be in the boomerang aiming view before targets are picked up. Keeps the scanner from grabbing
+// whatever the boomerang sweeps across while it's being pulled out and the camera is still moving.
+#define BOOMERANG_AIM_SETTLE_FRAMES 8
+
+/**
+ * Wind Waker style multi-target boomerang. Runs every frame while the boomerang is held (with or without the
+ * Boomerang Reticle enhancement), using the hand's current matrix as the aim line.
+ */
+/**
+ * The line the boomerang will actually fly along if thrown right now, in world space. This mirrors the spawn in
+ * func_808359FC (10 units ahead of Link, 30 up, aimed with focus.rot.x / shape.rot.y), so it does not depend on
+ * the hand bone. The hand-matrix version drifted whenever the upper-body animation changed (pull out, idle sway,
+ * aim view blend), which is what threw the dot off.
+ */
+void Player_GetBoomerangAimLine(Player* this, f32 range, Vec3f* start, Vec3f* end) {
+    s16 yaw = this->actor.shape.rot.y;
+    s16 pitch = this->actor.focus.rot.x;
+    f32 cosPitch = Math_CosS(pitch);
+
+    start->x = this->actor.world.pos.x + Math_SinS(yaw) * 10.0f;
+    start->y = this->actor.world.pos.y + 30.0f;
+    start->z = this->actor.world.pos.z + Math_CosS(yaw) * 10.0f;
+
+    // Same direction convention as Actor_SetProjectileSpeed: positive pitch goes down.
+    end->x = start->x + Math_SinS(yaw) * cosPitch * range;
+    end->y = start->y - Math_SinS(pitch) * range;
+    end->z = start->z + Math_CosS(yaw) * cosPitch * range;
+}
+
+void Player_UpdateBoomerangTargets(PlayState* play, Player* this) {
+    Vec3f aimStart;
+    Vec3f aimEnd;
+
+    if (this->boomTargetCount > 5) {
+        this->boomTargetCount = 0; // Sanitize garbage from savestates.
+    }
+
+    // Only while actually aiming: in the aiming view, settled, and not Z-targeting (Z-target throws at the target).
+    if ((this->upperActionFunc != func_808358F0) || (this->unk_6AD != 2) ||
+        (this->boomAimFrames < BOOMERANG_AIM_SETTLE_FRAMES)) {
+        return;
+    }
+
+    if (this->focusActor != NULL) {
+        this->boomTargetCount = 0;
+        return;
+    }
+
+    Player_GetBoomerangAimLine(this, 800.0f, &aimStart, &aimEnd); // the scanner's own max range
+
+    Player_ScanBoomerangTargets(play, this, &aimStart, &aimEnd);
+
+    for (int i = 0; i < this->boomTargetCount; i++) {
+        Actor* lockedActor = this->boomTargets[i];
+        if (lockedActor != NULL && lockedActor->update != NULL) {
+            Player_DrawBoomerangTargetArrow(play, lockedActor);
+        }
+    }
+}
+
+void Player_DrawReticleAlongLine(PlayState* play, Player* this, Vec3f* start, Vec3f* end) {
     CollisionPoly* colPoly;
     s32 bgId;
-    Vec3f hookshotStart;
-    Vec3f hookshotEnd;
+    Vec3f hookshotStart = *start;
+    Vec3f hookshotEnd = *end;
     Vec3f firstHit;
     Vec3f sp68;
     f32 sp64;
-
-    D_801260C8.z = 0.0f;
-    Matrix_MultVec3f(&D_801260C8, &hookshotStart);
-    D_801260C8.z = hookshotRange;
-    Matrix_MultVec3f(&D_801260C8, &hookshotEnd);
-
-    // --- WIND WAKER BOOMERANG TARGET SCANNER ---
-    if (this->heldItemAction == PLAYER_IA_BOOMERANG && this->upperActionFunc == func_808358F0) {
-
-        // 1. FAILSAFE: Sanitize garbage memory from savestates!
-        if (this->boomTargetCount > 5) {
-            this->boomTargetCount = 0;
-        }
-
-        // ONLY run the multi-target scanner if we are NOT actively Z-targeting
-        if (this->focusActor == NULL) {
-
-            // Run the raycast scan
-            Player_ScanBoomerangTargets(play, this, &hookshotStart, &hookshotEnd);
-
-            // UI VISUALS: Draw the custom yellow arrow over every locked target
-            for (int i = 0; i < this->boomTargetCount; i++) {
-                Actor* lockedActor = this->boomTargets[i];
-                if (lockedActor != NULL && lockedActor->update != NULL) {
-                    // Call our new, matrix-safe drawing function!
-                    Player_DrawBoomerangTargetArrow(play, lockedActor);
-                }
-            }
-        } else {
-            // We are Z-targeting! Clear the multi-target array to prevent conflicts
-            this->boomTargetCount = 0;
-        }
-    }
-    // -------------------------------------------
 
     // 1. Run the vanilla background check
     s32 hitBg =
@@ -2132,6 +2280,19 @@ void Player_DrawHookshotReticle(PlayState* play, Player* this, f32 hookshotRange
     }
 }
 
+void Player_DrawHookshotReticle(PlayState* play, Player* this, f32 hookshotRange) {
+    static Vec3f D_801260C8 = { -500.0f, -100.0f, 0.0f };
+    Vec3f hookshotStart;
+    Vec3f hookshotEnd;
+
+    D_801260C8.z = 0.0f;
+    Matrix_MultVec3f(&D_801260C8, &hookshotStart);
+    D_801260C8.z = hookshotRange;
+    Matrix_MultVec3f(&D_801260C8, &hookshotEnd);
+
+    Player_DrawReticleAlongLine(play, this, &hookshotStart, &hookshotEnd);
+}
+
 Vec3f D_801260D4 = { 1100.0f, -700.0f, 0.0f };
 
 f32 sMeleeWeaponLengths[] = {
@@ -2191,8 +2352,6 @@ Vec3f sLeftRightFootLimbModelFootPos[] = {
 void Player_PostLimbDrawGameplay(PlayState* play, s32 limbIndex, Gfx** dList, Vec3s* rot, void* thisx) {
     Player* this = (Player*)thisx;
 
-    const Vec3s BoomerangViewAdult = { -31200, -9200, 17000 };
-    const Vec3s BoomerangViewChild = { -31200, -8700, 17000 };
 
     if (*dList != NULL) {
         Matrix_MultVec3f(&sZeroVec, D_80160000);
@@ -2374,20 +2533,18 @@ void Player_PostLimbDrawGameplay(PlayState* play, s32 limbIndex, Gfx** dList, Ve
                         Player_DrawHookshotReticle(play, this, RETICLE_MAX);
                     }
                 }
-            } else if (CVarGetInteger(CVAR_ENHANCEMENT("BoomerangReticle"), 0) &&
-                       (this->heldItemAction == PLAYER_IA_BOOMERANG)) {
-                if (Player_HoldsBoomerang(this)) {
-                    if (LINK_IS_ADULT) {
-                        Matrix_RotateZYX(BoomerangViewAdult.x, BoomerangViewAdult.y, BoomerangViewAdult.z,
-                                         MTXMODE_APPLY);
-                    } else {
-                        Matrix_RotateZYX(BoomerangViewChild.x, BoomerangViewChild.y, BoomerangViewChild.z,
-                                         MTXMODE_APPLY);
-                    }
+            } else if (this->heldItemAction == PLAYER_IA_BOOMERANG) {
+                // The multi-target scanner always runs; the reticle dot only shows with Boomerang Reticle on.
+                // Both use the real throw line (Player_GetBoomerangAimLine), not the hand bone, so animation
+                // swaps on the upper body no longer move the dot or the scan line.
+                if (Player_AimsBoomerang(this)) {
+                    Player_UpdateBoomerangTargets(play, this);
+                    if (CVarGetInteger(CVAR_ENHANCEMENT("BoomerangReticle"), 0)) {
+                        Vec3f aimStart;
+                        Vec3f aimEnd;
 
-                    if (Player_AimsBoomerang(this)) {
-                        Matrix_Translate(500.0f, 300.0f, 0.0f, MTXMODE_APPLY);
-                        Player_DrawHookshotReticle(play, this, RETICLE_MAX);
+                        Player_GetBoomerangAimLine(this, 3000.0f, &aimStart, &aimEnd);
+                        Player_DrawReticleAlongLine(play, this, &aimStart, &aimEnd);
                     }
                 }
                 // #endregion
@@ -2498,6 +2655,13 @@ s32 Player_OverrideLimbDrawPause(PlayState* play, s32 limbIndex, Gfx** dList, Ve
         type = gPlayerModelTypes[modelGroup][PLAYER_MODELGROUPENTRY_SHEATH];
         if ((type == PLAYER_MODELTYPE_SHEATH_18) || (type == PLAYER_MODELTYPE_SHEATH_19)) {
             dListOffset = playerSwordAndShield[1] * ptrSize;
+        }
+
+        // SOH: Swordless on the pause screen. The sword-and-shield pose holds the shield, so the sheath is empty;
+        // hide it like in gameplay. (Child + Hylian Shield keeps its back-mounted shield and sheath.)
+        if ((playerSwordAndShield[0] == PLAYER_SWORD_NONE) && (type == PLAYER_MODELTYPE_SHEATH_17)) {
+            *dList = NULL;
+            return 0;
         }
     } else if (limbIndex == PLAYER_LIMB_WAIST) {
         type = gPlayerModelTypes[modelGroup][PLAYER_MODELGROUPENTRY_WAIST];

@@ -47,6 +47,8 @@ void func_80997568(DoorShutter* this, PlayState* play);
 void func_809975C0(DoorShutter* this, PlayState* play);
 void func_809976B8(DoorShutter* this, PlayState* play);
 void func_80997744(DoorShutter* this, PlayState* play);
+void func_80997220(DoorShutter* this, PlayState* play);
+void DoorShutter_HeldOpen(DoorShutter* this, PlayState* play);
 
 const ActorInit Door_Shutter_InitVars = {
     ACTOR_DOOR_SHUTTER,
@@ -187,6 +189,148 @@ void DoorShutter_SetupAction(DoorShutter* this, DoorShutterActionFunc actionFunc
     this->unk_16F = 0;
 }
 
+// #region SOH [Enhancement] Keep the key doors in the Gerudo Training Ground maze open
+// The doorway is a 60x100 hole in a 160x200x40 block. The scene collision covers the whole block, hole included, since
+// Link is normally moved through it by the door cutscene. An open door swaps that for collision with a real hole.
+#define MAZE_DOOR_WALL_POLY_COUNT 4
+
+// clang-format off
+static Vec3s sMazeDoorwayVtx[] = {
+    { -80, 0,  20 }, { -80, 200,  20 }, { 80, 200,  20 }, { 80, 0,  20 },
+    { -30, 0,  20 }, { -30, 100,  20 }, { 30, 100,  20 }, { 30, 0,  20 },
+    { -80, 0, -20 }, { -80, 200, -20 }, { 80, 200, -20 }, { 80, 0, -20 },
+    { -30, 0, -20 }, { -30, 100, -20 }, { 30, 100, -20 }, { 30, 0, -20 },
+};
+
+// Normals and distances are left empty because DynaPoly_ExpandSRT calculates them
+#define MAZE_DOORWAY_POLY(a, b, c) { 0, { { a, b, c } }, { 0, 0, 0 }, 0 }
+static CollisionPoly sMazeDoorwayPolys[] = {
+    // Front
+    MAZE_DOORWAY_POLY(0, 4, 5),    MAZE_DOORWAY_POLY(0, 5, 1),
+    MAZE_DOORWAY_POLY(7, 3, 2),    MAZE_DOORWAY_POLY(7, 2, 6),
+    MAZE_DOORWAY_POLY(5, 6, 2),    MAZE_DOORWAY_POLY(5, 2, 1),
+    // Back
+    MAZE_DOORWAY_POLY(8, 13, 12),  MAZE_DOORWAY_POLY(8, 9, 13),
+    MAZE_DOORWAY_POLY(15, 10, 11), MAZE_DOORWAY_POLY(15, 14, 10),
+    MAZE_DOORWAY_POLY(13, 10, 14), MAZE_DOORWAY_POLY(13, 9, 10),
+    // Sides and top of the hole
+    MAZE_DOORWAY_POLY(4, 12, 13),  MAZE_DOORWAY_POLY(4, 13, 5),
+    MAZE_DOORWAY_POLY(7, 6, 14),   MAZE_DOORWAY_POLY(7, 14, 15),
+    MAZE_DOORWAY_POLY(5, 13, 14),  MAZE_DOORWAY_POLY(5, 14, 6),
+};
+// clang-format on
+
+static SurfaceType sMazeDoorwaySurfaceTypes[] = { { { 0, 0 } } };
+static CamData sMazeDoorwayCamData[] = { { 0, 0, NULL } };
+
+static CollisionHeader sMazeDoorwayCol = {
+    { -80, 0, -20 },
+    { 80, 200, 20 },
+    ARRAY_COUNT(sMazeDoorwayVtx),
+    sMazeDoorwayVtx,
+    ARRAY_COUNT(sMazeDoorwayPolys),
+    sMazeDoorwayPolys,
+    sMazeDoorwaySurfaceTypes,
+    sMazeDoorwayCamData,
+    0,
+    NULL,
+    ARRAY_COUNT(sMazeDoorwayCamData),
+};
+
+s32 DoorShutter_IsMazeKeyDoor(DoorShutter* this, PlayState* play) {
+    return play->sceneNum == SCENE_GERUDO_TRAINING_GROUND && this->doorType == SHUTTER_KEY_LOCKED;
+}
+
+s32 DoorShutter_MazeDoorsStayOpen(DoorShutter* this, PlayState* play) {
+    return DoorShutter_IsMazeKeyDoor(this, play) && CVarGetInteger(CVAR_ENHANCEMENT("GTGMazeDoorsStayOpen"), 0);
+}
+
+/**
+ * Turns the scene's own walls across this doorway off or on, by moving their planes out of reach or back in place.
+ * Scene collision outlives the scene, so walls that were turned off have to be turned back on before the door is gone.
+ * Returns the number of wall polygons found.
+ */
+s32 DoorShutter_SetMazeWallsSolid(DoorShutter* this, PlayState* play, s32 solid) {
+    CollisionHeader* colHeader = play->colCtx.colHeader;
+    Actor* door = &this->dyna.actor;
+    f32 sinY = Math_SinS(door->shape.rot.y);
+    f32 cosY = Math_CosS(door->shape.rot.y);
+    s32 count = 0;
+    s32 i;
+    s32 j;
+
+    for (i = 0; i < colHeader->numPolygons; i++) {
+        CollisionPoly* poly = &colHeader->polyList[i];
+        f32 nx = COLPOLY_GET_NORMAL(poly->normal.x);
+        f32 ny = COLPOLY_GET_NORMAL(poly->normal.y);
+        f32 nz = COLPOLY_GET_NORMAL(poly->normal.z);
+        f32 dist;
+        Vec3s* vtx;
+
+        // Only walls that face the same way as the door
+        if (fabsf((nx * sinY) + (nz * cosY)) < 0.9f) {
+            continue;
+        }
+
+        for (j = 0; j < 3; j++) {
+            f32 x;
+            f32 y;
+            f32 z;
+
+            vtx = &colHeader->vtxList[COLPOLY_VTX_INDEX(poly->vtxData[j])];
+            // An opening door moves up, and its home.pos.z was overwritten by DoorShutter_Init
+            x = vtx->x - door->world.pos.x;
+            y = vtx->y - door->home.pos.y;
+            z = vtx->z - door->world.pos.z;
+            if (fabsf((x * cosY) - (z * sinY)) > 100.0f || fabsf((x * sinY) + (z * cosY)) > 25.0f || y < -5.0f ||
+                y > 205.0f) {
+                break;
+            }
+        }
+        if (j < 3) {
+            continue;
+        }
+
+        if (solid) {
+            vtx = &colHeader->vtxList[COLPOLY_VTX_INDEX(poly->vtxData[0])];
+            dist = -((nx * vtx->x) + (ny * vtx->y) + (nz * vtx->z));
+            poly->dist = dist + ((dist < 0.0f) ? -0.5f : 0.5f);
+        } else {
+            poly->dist = SHT_MAX;
+        }
+        count++;
+    }
+
+    return count;
+}
+
+/**
+ * Opens the doorway for good. Returns false, with nothing changed, if the scene isn't laid out as expected.
+ */
+s32 DoorShutter_OpenMazeDoorway(DoorShutter* this, PlayState* play) {
+    if (DoorShutter_SetMazeWallsSolid(this, play, false) == MAZE_DOOR_WALL_POLY_COUNT) {
+        // The doorway collision follows the actor, so the actor goes back to the floor and is hidden instead
+        this->dyna.actor.world.pos.y = this->dyna.actor.home.pos.y;
+        this->dyna.bgId = DynaPoly_SetBgActor(play, &play->colCtx.dyna, &this->dyna.actor, &sMazeDoorwayCol);
+        if (this->dyna.bgId != BG_ACTOR_MAX) {
+            return true;
+        }
+        this->dyna.bgId = BGACTOR_NEG_ONE;
+    }
+    DoorShutter_SetMazeWallsSolid(this, play, true);
+    return false;
+}
+
+void DoorShutter_HeldOpen(DoorShutter* this, PlayState* play) {
+    // Close again if the option gets turned off, once Link is out of the way
+    if (!DoorShutter_MazeDoorsStayOpen(this, play) && this->dyna.actor.xzDistToPlayer > 50.0f) {
+        DynaPoly_DeleteBgActor(play, &play->colCtx.dyna, this->dyna.bgId);
+        DoorShutter_SetMazeWallsSolid(this, play, true);
+        DoorShutter_SetupAction(this, func_80996B0C);
+    }
+}
+// #endregion
+
 s32 DoorShutter_SetupDoor(DoorShutter* this, PlayState* play) {
     TransitionActorEntry* transitionEntry = &play->transiActorCtx.list[(u16)this->dyna.actor.params >> 0xA];
     s8 frontRoom = transitionEntry->sides[0].room;
@@ -291,6 +435,9 @@ void DoorShutter_Destroy(Actor* thisx, PlayState* play) {
     DoorShutter* this = (DoorShutter*)thisx;
 
     DynaPoly_DeleteBgActor(play, &play->colCtx.dyna, this->dyna.bgId);
+    if (DoorShutter_IsMazeKeyDoor(this, play)) {
+        DoorShutter_SetMazeWallsSolid(this, play, true);
+    }
     if (this->dyna.actor.room >= 0) {
         s32 transitionActorId = (u16)this->dyna.actor.params >> 0xA;
 
@@ -396,6 +543,10 @@ void func_80996B0C(DoorShutter* this, PlayState* play) {
                 Audio_PlayActorSound2(&this->dyna.actor, NA_SE_EV_CHAIN_KEY_UNLOCK_B);
             }
         }
+    } else if (this->unk_16E == 0 && DoorShutter_MazeDoorsStayOpen(this, play) &&
+               Flags_GetSwitch(play, this->dyna.actor.params & 0x3F) && DoorShutter_OpenMazeDoorway(this, play)) {
+        // Unlocked on an earlier visit, or before the option was turned on
+        DoorShutter_SetupAction(this, DoorShutter_HeldOpen);
     } else {
         s32 doorDirection = func_809968D4(this, play);
 
@@ -510,6 +661,12 @@ void func_80996F98(DoorShutter* this, PlayState* play) {
 void func_80997004(DoorShutter* this, PlayState* play) {
     if (DECR(this->unk_16E) == 0 && play->roomCtx.status == 0 && func_80996D14(this, play) != 0) {
         if (((this->doorType == SHUTTER_BOSS) ? 20.0f : 50.0f) < this->dyna.actor.xzDistToPlayer) {
+            if (DoorShutter_MazeDoorsStayOpen(this, play) && DoorShutter_OpenMazeDoorway(this, play)) {
+                // Finish up the same way as a door that has closed behind Link
+                func_80997220(this, play);
+                DoorShutter_SetupAction(this, DoorShutter_HeldOpen);
+                return;
+            }
             if (DoorShutter_SetupDoor(this, play)) {
                 this->dyna.actor.velocity.y = 30.0f;
             }
@@ -721,6 +878,10 @@ void DoorShutter_Draw(Actor* thisx, PlayState* play) {
     //!
     //! The best way to fix this issue (and what was done in Majora's Mask) is to null out the draw function in
     //! the init vars for the actor, and only set draw after initialization is complete.
+
+    if (this->actionFunc == DoorShutter_HeldOpen) {
+        return;
+    }
 
     if (this->dyna.actor.objBankIndex == this->requiredObjBankIndex &&
         (this->unk_16B == 0 || func_80997A34(this, play) != 0)) {

@@ -3393,6 +3393,15 @@ s32 BgCheck_SphVsDynaWallInBgActor(CollisionContext* colCtx, u16 xpFlags, DynaCo
 }
 
 /**
+ * SOH: The whirlpool in Bg_Mizu_Uzu is an invisible paddle wheel whose blades shove whatever they touch, and it only
+ * switches off while Link wears Iron Boots. Enemies ignore the blades, so Link's boots don't decide whether they drift.
+ */
+static s32 BgCheck_IsWhirlpoolIgnoredByActor(BgActor* bgActor, Actor* actor) {
+    return (actor != NULL) && ((actor->category == ACTORCAT_ENEMY) || (actor->category == ACTORCAT_BOSS)) &&
+           (bgActor->actor != NULL) && (bgActor->actor->id == ACTOR_BG_MIZU_UZU);
+}
+
+/**
  * Performs collision detection on all dyna poly walls using sphere `pos`, `radius`
  * returns true if a collision was detected
  * `outX` `outZ` return the displaced x,z coordinates
@@ -3421,6 +3430,10 @@ s32 BgCheck_SphVsDynaWall(CollisionContext* colCtx, u16 xpFlags, f32* outX, f32*
             continue;
         }
         bgActor = &colCtx->dyna.bgActors[i];
+
+        if (BgCheck_IsWhirlpoolIgnoredByActor(bgActor, actor)) {
+            continue;
+        }
 
         if (bgActor->minY > resultPos.y || bgActor->maxY < resultPos.y) {
             continue;
@@ -3669,7 +3682,8 @@ s32 BgCheck_CheckLineAgainstDyna(CollisionContext* colCtx, u16 xpFlags, Vec3f* p
 
     for (i = 0; i < BG_ACTOR_MAX; i++) {
         if (colCtx->dyna.bgActorFlags[i] & 1) {
-            if (actor != colCtx->dyna.bgActors[i].actor) {
+            if (actor != colCtx->dyna.bgActors[i].actor &&
+                !BgCheck_IsWhirlpoolIgnoredByActor(&colCtx->dyna.bgActors[i], actor)) {
                 ay = posA->y;
                 by = posB->y;
                 if (!(ay < colCtx->dyna.bgActors[i].minY) || !(by < colCtx->dyna.bgActors[i].minY)) {

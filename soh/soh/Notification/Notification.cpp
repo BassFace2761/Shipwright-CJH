@@ -2,6 +2,7 @@
 #include "Notification.h"
 #include <libultraship/libultraship.h>
 #include "soh/OTRGlobals.h"
+#include "soh/SohGui/ImGuiUtils.h"
 
 extern "C" {
 #include "functions.h"
@@ -88,7 +89,8 @@ void Window::Draw() {
         ImGui::SetWindowPos(notificationPos);
 
         if (notification.itemIcon != nullptr) {
-            ImGui::Image(Ship::Context::GetInstance()->GetWindow()->GetGui()->GetTextureByName(notification.itemIcon),
+            ImGui::Image(GetIconTexture(notification.itemIcon,
+                                        CVarGetInteger(CVAR_SETTING("Notifications.PackIcons"), 0), 24.0f),
                          ImVec2(24, 24));
             ImGui::SameLine();
         }

@@ -142,7 +142,7 @@ u8 sAudioExtraFilter2 = 0;
 Vec3f* sSariaBgmPtr = NULL;
 f32 D_80130650 = 2000.0f;
 u8 sSeqModeInput = 0;
-u8 sSeqFlags[0x70] = {
+u8 sSeqFlags[0x6F] = {
     0x2,  // NA_BGM_GENERAL_SFX
     0x1,  // NA_BGM_NATURE_BACKGROUND
     0,    // NA_BGM_FIELD_LOGIC
@@ -167,7 +167,6 @@ u8 sSeqFlags[0x70] = {
     0,    // NA_BGM_FIELD_STILL_2
     0,    // NA_BGM_FIELD_STILL_3
     0,    // NA_BGM_FIELD_STILL_4
-    0x81, // NA_BGM_FIELD_NIGHT
     0x21, // NA_BGM_DUNGEON
     0x10, // NA_BGM_KAKARIKO_ADULT
     0,    // NA_BGM_ENEMY
@@ -1257,6 +1256,7 @@ void func_800F56A8(void);
 void Audio_PlayNatureAmbienceSequence(u8 natureAmbienceId);
 s32 Audio_SetGanonDistVol(u8 targetVol);
 void Audio_PlayFanfare_Rando(GetItemEntry getItem);
+void Audio_PlayFakeItemGetFanfare(void);
 
 // Function originally not called, so repurposing for control mapping
 void Audio_OcaUpdateBtnMap(bool customControls) {
@@ -4034,6 +4034,11 @@ void Audio_PlayFanfare_Rando(GetItemEntry getItem) {
             Audio_PlayFanfare(temp1);
         }
     } else if (getItem.modIndex == MOD_RANDOMIZER) {
+        if (itemId == RG_ICE_TRAP) {
+            // Fake item get: uses its own audio editor slot, which falls back to "Obtain Item"
+            Audio_PlayFakeItemGetFanfare();
+            return;
+        }
         if ((itemId >= RG_BOTTLE_WITH_RED_POTION && itemId <= RG_BOTTLE_WITH_BIG_POE) ||
             (itemId >= RG_DEKU_TREE_MAP && itemId <= RG_GANONS_CASTLE_SMALL_KEY)) {
             temp1 = NA_BGM_ITEM_GET | 0x900;
@@ -4690,6 +4695,9 @@ void func_800F5C2C(void) {
     sPrevMainBgmSeqId = NA_BGM_DISABLED;
 }
 
+// Set by Audio_PlayFakeItemGetFanfare, consumed by func_800F5CF8 when the deferred fanfare actually starts
+static u8 sFakeItemGetFanfarePending = false;
+
 void Audio_PlayFanfare(u16 seqId) {
     u16 curSeqId;
     u32 outNumFonts;
@@ -4717,6 +4725,14 @@ void Audio_PlayFanfare(u16 seqId) {
         }
     }
     D_8016B9F6 = seqId;
+    sFakeItemGetFanfarePending = false;
+}
+
+// Plays the normal item get fanfare, but lets the audio editor's "Obtain Item (Fake / Ice Trap)" slot override it.
+// When that slot is left at its default, this is identical to Audio_PlayFanfare(NA_BGM_ITEM_GET | 0x900).
+void Audio_PlayFakeItemGetFanfare(void) {
+    Audio_PlayFanfare(NA_BGM_ITEM_GET | 0x900);
+    sFakeItemGetFanfarePending = true;
 }
 
 void func_800F5CF8(void) {
@@ -4743,6 +4759,16 @@ void func_800F5CF8(void) {
                 }
             }
             Audio_StartSeq(SEQ_PLAYER_FANFARE, 1, D_8016B9F6);
+            if (sFakeItemGetFanfarePending) {
+                // Audio_StartSeq already resolved the "Obtain Item" replacement into seqToPlay; swap in the
+                // fake item get slot's choice if the player set one.
+                u16 fakeReplacement = AudioEditor_GetReplacementSeq(NA_BGM_FAKE_ITEM_GET);
+                if (fakeReplacement != NA_BGM_FAKE_ITEM_GET) {
+                    gAudioContext.seqToPlay[SEQ_PLAYER_FANFARE] = fakeReplacement;
+                    gAudioContext.seqReplaced[SEQ_PLAYER_FANFARE] = 1;
+                }
+                sFakeItemGetFanfarePending = false;
+            }
             Audio_SeqCmdA(0, 0xFFFF);
             if (sp22 != NA_BGM_LONLON) {
                 Audio_SeqCmdA(SEQ_PLAYER_BGM_SUB, 0xFFFF);

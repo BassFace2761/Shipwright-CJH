@@ -287,6 +287,14 @@ s32 EnGeldB_ReactToPlayer(PlayState* play, EnGeldB* this, s16 arg2) {
     angleToLink = thisx->yawTowardsPlayer - thisx->shape.rot.y;
     angleToLink = ABS(angleToLink);
 
+    // While Link is swallowed by a Like-Like, every decision resolves to standing ready (the fighter's idle)
+    if (player->swallowed) {
+        if (this->actionFunc != EnGeldB_Ready) {
+            EnGeldB_SetupReady(this);
+        }
+        return true;
+    }
+
     if (func_800354B4(play, thisx, 100.0f, 0x2710, 0x3E80, thisx->shape.rot.y)) {
         if (player->meleeWeaponAnimation == 0x11) {
             EnGeldB_SetupSpinDodge(this, play);
@@ -441,7 +449,7 @@ void EnGeldB_Ready(EnGeldB* this, PlayState* play) {
         this->lookTimer = 0;
     }
     angleToLink = this->actor.yawTowardsPlayer - this->actor.shape.rot.y;
-    if (!EnGeldB_DodgeRanged(play, this)) {
+    if (!EnGeldB_DodgeRanged(play, this) && !player->swallowed) {
         if (this->unkTimer != 0) {
             this->unkTimer--;
 
@@ -1411,6 +1419,15 @@ void EnGeldB_Update(Actor* thisx, PlayState* play) {
     if (this->actor.colChkInfo.damageEffect != GELDB_DMG_UNK_6) {
         Actor_MoveXZGravity(&this->actor);
         Actor_UpdateBgCheckInfo(play, &this->actor, 15.0f, 30.0f, 60.0f, 0x1D);
+        // Break off approaches and counters while Link is swallowed by a Like-Like. Attacks already in progress
+        // finish, then their follow-up goes through EnGeldB_ReactToPlayer, which keeps the fighter in Ready.
+        if (GET_PLAYER(play)->swallowed &&
+            ((this->actionFunc == EnGeldB_Advance) || (this->actionFunc == EnGeldB_Circle) ||
+             (this->actionFunc == EnGeldB_Pivot) || (this->actionFunc == EnGeldB_Sidestep) ||
+             (this->actionFunc == EnGeldB_RollForward) || (this->actionFunc == EnGeldB_Block) ||
+             (this->actionFunc == EnGeldB_SpinDodge))) {
+            EnGeldB_SetupReady(this);
+        }
         this->actionFunc(this, play);
         this->actor.focus.pos = this->actor.world.pos;
         this->actor.focus.pos.y += 40.0f;

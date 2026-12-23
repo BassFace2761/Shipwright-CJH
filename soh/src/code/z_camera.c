@@ -1527,6 +1527,13 @@ s32 Camera_Free(Camera* camera, f32 minDist, f32 maxDist, f32 targetFov, s16 tar
     f32 targetStickX = -D_8015BD7C->state.input[0].cur.right_stick_x * 10.0f;
     f32 targetStickY = +D_8015BD7C->state.input[0].cur.right_stick_y * 10.0f;
 
+    // Gradual Free Look Speed: ease into full speed while a direction is held, so tapping a key moves the camera less
+    if (CVarGetInteger(CVAR_SETTING("FreeLook.GradualSpeed"), 0)) {
+        static StickRamp sFreeLookRamps[2];
+        targetStickX *= PadUtils_UpdateStickRamp(&sFreeLookRamps[0], targetStickX, currentFrame);
+        targetStickY *= PadUtils_UpdateStickRamp(&sFreeLookRamps[1], targetStickY, currentFrame);
+    }
+
     sStickMomentumX = Camera_LERPFloorF(targetStickX, sStickMomentumX, 0.5f, 0.1f);
     sStickMomentumY = Camera_LERPFloorF(targetStickY, sStickMomentumY, 0.5f, 0.1f);
 
@@ -1534,7 +1541,7 @@ s32 Camera_Free(Camera* camera, f32 minDist, f32 maxDist, f32 targetFov, s16 tar
     f32 newCamY = sStickMomentumY;
 
     /* Disable mouse movement when holding down the shield */
-    if (!(camera->player->stateFlags1 & 0x400000)) {
+    if (!(camera->player->stateFlags1 & PLAYER_STATE1_SHIELDING)) {
         Mouse_HandleThirdPerson(&newCamX, &newCamY);
     }
 
@@ -1568,6 +1575,15 @@ s32 Camera_Free(Camera* camera, f32 minDist, f32 maxDist, f32 targetFov, s16 tar
     camera->play->camX += newCamX * (invertXAxis ? -1 : 1);
     camera->play->camY += newCamY * (CVarGetInteger(CVAR_SETTING("FreeLook.InvertYAxis"), 1) ? 1 : -1);
 
+    // Keep yaw inside the s16 binang range. camX is a float that otherwise grows forever while spinning,
+    // and casting an out-of-range float to s16 below is undefined behavior (and loses precision long before).
+    while (camera->play->camX > 32767.0f) {
+        camera->play->camX -= 65536.0f;
+    }
+    while (camera->play->camX < -32768.0f) {
+        camera->play->camX += 65536.0f;
+    }
+
 
     if (camera->setting == CAM_SET_NORMAL3) {
         behavior = FREECAM_BEHAVIOR_ORBITAL; // Override when normal3 setting is active.
@@ -1576,8 +1592,9 @@ s32 Camera_Free(Camera* camera, f32 minDist, f32 maxDist, f32 targetFov, s16 tar
     s16 pitchRangeSetting = DEGF_TO_BINANG((f32)(CVarGetInteger(CVAR_SETTING("FreeLook.PitchRange"), 45)));
     s16 pitchLimit = behavior == FREECAM_BEHAVIOR_LINEAR ? pitchRangeSetting : CLAMP_MIN(0x3333, pitchRangeSetting);
 
-    s16 minPitch = sSmoothedTargetPitch - pitchLimit;
-    s16 maxPitch = sSmoothedTargetPitch + pitchLimit;
+    // Do this in s32: a steep room pitch plus a wide pitch range can exceed 0x7FFF and wrap negative in s16.
+    s32 minPitch = (s32)sSmoothedTargetPitch - pitchLimit;
+    s32 maxPitch = (s32)sSmoothedTargetPitch + pitchLimit;
 
     // Safety Cap
     if (minPitch < -0x3C8C)
@@ -1623,7 +1640,6 @@ s32 Camera_Free(Camera* camera, f32 minDist, f32 maxDist, f32 targetFov, s16 tar
     }
 
     // 4. Sensitivity-based LERP
-    f32 ySens = CVarGetFloat(CVAR_SETTING("FreeLook.CameraSensitivity.Y"), 1.0f);
     f32 lerpStep = 0.325f * dynamicSensY;
     if (lerpStep > 1.0f)
         lerpStep = 1.0f;
@@ -4025,7 +4041,6 @@ s32 Camera_KeepOn4(Camera* camera) {
         spB8.yaw = playerPosRot->rot.y;
         Camera_Vec3fVecSphGeoAdd(at, at, &spB8);
     }
-    camera->atLERPStepScale = 0.0f;
     camera->dist = Camera_LERPCeilF(keep4->unk_04, camera->dist, 0.25f, 2.0f);
     spB8.r = camera->dist;
     if (unk20->unk_10 != 0) {
@@ -4203,7 +4218,6 @@ s32 Camera_Fixed1(Camera* camera) {
 
     camera->fov = Camera_LERPCeilF(fixd1->fov, camera->fov, fixd1->lerpStep, 0.01f);
     camera->roll = 0;
-    camera->atLERPStepScale = 0.0f;
 
     camera->posOffset.x = camera->at.x - playerPosRot->pos.x;
     camera->posOffset.y = camera->at.y - playerPosRot->pos.y;
@@ -4354,7 +4368,6 @@ s32 Camera_Fixed3(Camera* camera) {
     anim->fov = R_CAM_DATA(CAM_DATA_FOV);
     camera->roll = 0;
     camera->fov = anim->fov * 0.01f;
-    camera->atLERPStepScale = 0.0f;
     return true;
 }
 
@@ -4491,6 +4504,16 @@ s32 Camera_Subj3(Camera* camera) {
     subj3->atOffset.z = NEXTSETTING * 0.1f;
     subj3->fovTarget = NEXTSETTING;
     subj3->interfaceFlags = NEXTSETTING;
+    // #region SOH [Enhancement] Third-Person Aiming: the Z-aim view, pulled back further and shifted further to the side
+    u8 thirdPersonAim = Player_IsThirdPersonAiming(camera->play, camera->player);
+    if (thirdPersonAim) {
+        subj3->eyeNextYOffset = PCT(20) * playerHeight;
+        subj3->eyeDist = subj3->eyeNextDist = 110.0f; // Z-aim: 70
+        subj3->atOffset.x = -24.0f;                   // Z-aim: -12
+        subj3->atOffset.y = 3.0f;                     // Z-aim: 2
+        subj3->atOffset.z = 0.0f;
+    }
+    // #endregion
     sp84.r = subj3->eyeNextDist;
     sp84.yaw = BINANG_ROT180(sp60.rot.y);
     sp84.pitch = sp60.rot.x;
@@ -4560,6 +4583,10 @@ s32 Camera_Subj3(Camera* camera) {
         Camera_Vec3fVecSphGeoAdd(eyeNext, at, &sp7C);
         sp7C.r = subj3->eyeDist;
         Camera_Vec3fVecSphGeoAdd(eye, at, &sp7C);
+        if (thirdPersonAim) {
+            // The pulled-back camera can end up inside walls, so keep it on the near side
+            Camera_BGCheck(camera, at, eye);
+        }
     }
 
     camera->posOffset.x = camera->at.x - playerPosRot->pos.x;
@@ -4567,7 +4594,6 @@ s32 Camera_Subj3(Camera* camera) {
     camera->posOffset.z = camera->at.z - playerPosRot->pos.z;
     camera->fov = Camera_LERPCeilF(subj3->fovTarget, camera->fov, 0.25f, 1.0f);
     camera->roll = 0;
-    camera->atLERPStepScale = 0.0f;
     return 1;
 }
 
@@ -6821,7 +6847,6 @@ s32 Camera_Special7(Camera* camera) {
     }
 
     camera->dist = OLib_Vec3fDist(&camera->at, &camera->eye);
-    camera->atLERPStepScale = 0.0f;
     camera->posOffset.x = camera->at.x - playerPosRot->pos.x;
     camera->posOffset.y = camera->at.y - playerPosRot->pos.y;
     camera->posOffset.z = camera->at.z - playerPosRot->pos.z;
@@ -7628,6 +7653,126 @@ void Camera_UpdateDistortion(Camera* camera) {
 }
 
 s32 sOOBTimer = 0;
+// Adult Link held head-first by a small Like-Like (EnRr: steal type, params bit 0 clear; size bits 4-5 = 1 small),
+// legs out: how far to drop the camera's player position so every mode (normal, Z with and without a target) aims at
+// his chest wherever it is now (60% up his body, along his tilted up axis) instead of at an upright Link's head.
+// Player_GetHeight is left alone: the modes also size their distances from it.
+static f32 Camera_HeldPlayerAimDrop(Player* player) {
+    Actor* holder = player->actor.parent;
+    f32 height;
+    f32 chestY;
+
+    if (!LINK_IS_ADULT || holder == NULL || holder->id != ACTOR_EN_RR || (holder->params & 1) ||
+        ((holder->params >> 4) & 0x3) != 1) {
+        return 0.0f;
+    }
+    height = Player_GetHeight(player);
+    chestY = height * 0.6f * Math_CosS(player->actor.shape.rot.x) * Math_CosS(player->actor.shape.rot.z);
+    return height - chestY;
+}
+
+// Debug camera overrides, modeled on the practice ROM's camera options. When one is active it replaces whatever
+// the current camera setting/mode computed this frame, for the main camera only.
+//   1: Bird's-eye     - high overhead view that follows Link (like the child Sacred Forest Meadow maze)
+//   2: Fixed (pan)    - eye stays where it was when enabled, view turns to follow Link (like Granny's shop)
+//   3: Fixed (locked) - eye and view both frozen where they were when enabled (like most shop interiors)
+typedef enum {
+    CAM_OVERRIDE_OFF,
+    CAM_OVERRIDE_BIRDSEYE,
+    CAM_OVERRIDE_FIXED_PAN,
+    CAM_OVERRIDE_FIXED_LOCKED,
+} CameraOverrideMode;
+
+static void Camera_ApplyDebugOverride(Camera* camera) {
+    static s32 sActiveMode = CAM_OVERRIDE_OFF;
+    static Vec3f sFixedEye;
+    static Vec3f sFixedAt;
+    static s16 sFixedYaw;
+    static s16 sSceneNum = -1;
+    static s8 sRoomNum = -1;
+    static u32 sLastFrame = 0;
+
+    PlayState* play = camera->play;
+    s32 mode = CVarGetInteger(CVAR_DEVELOPER_TOOLS("CameraOverride.Mode"), CAM_OVERRIDE_OFF);
+    u32 frame = play->state.frames;
+
+    if (camera->thisIdx != MAIN_CAM || camera->status != CAM_STAT_ACTIVE || camera->player == NULL) {
+        return;
+    }
+
+    if (mode == CAM_OVERRIDE_OFF) {
+        if (sActiveMode != CAM_OVERRIDE_OFF) {
+            // Let the vanilla camera function re-initialize from wherever we left the camera.
+            camera->animState = 0;
+            sActiveMode = CAM_OVERRIDE_OFF;
+        }
+        return;
+    }
+
+    // (Re)capture the anchor whenever the mode changes, the scene/room changes, or we were not running last frame
+    // (load, pause, cutscene on another camera). A fixed eye from another room would be meaningless.
+    if (mode != sActiveMode || play->sceneNum != sSceneNum || play->roomCtx.curRoom.num != sRoomNum ||
+        frame > sLastFrame + 1 || frame < sLastFrame) {
+        VecSph geo;
+
+        OLib_Vec3fDiffToVecSphGeo(&geo, &camera->at, &camera->eye);
+        sFixedEye = camera->eye;
+        sFixedAt = camera->at;
+        sFixedYaw = geo.yaw;
+        sActiveMode = mode;
+        sSceneNum = play->sceneNum;
+        sRoomNum = play->roomCtx.curRoom.num;
+        play->manualCamera = false;
+    }
+    sLastFrame = frame;
+
+    Player* player = camera->player;
+    Vec3f focus;
+    focus.x = player->actor.world.pos.x;
+    focus.y = player->actor.world.pos.y + Player_GetHeight(player) * 0.8f;
+    focus.z = player->actor.world.pos.z;
+
+    switch (mode) {
+        case CAM_OVERRIDE_BIRDSEYE: {
+            VecSph geo;
+            CamColChk colChk;
+
+            camera->at.x = Camera_LERPCeilF(focus.x, camera->at.x, 0.5f, 1.0f);
+            camera->at.y = Camera_LERPCeilF(focus.y, camera->at.y, 0.5f, 1.0f);
+            camera->at.z = Camera_LERPCeilF(focus.z, camera->at.z, 0.5f, 1.0f);
+
+            geo.r = (f32)CVarGetInteger(CVAR_DEVELOPER_TOOLS("CameraOverride.Distance"), 600);
+            geo.yaw = sFixedYaw;
+            geo.pitch = DEGF_TO_BINANG((f32)CVarGetInteger(CVAR_DEVELOPER_TOOLS("CameraOverride.Pitch"), 75));
+            Camera_Vec3fVecSphGeoAdd(&camera->eyeNext, &camera->at, &geo);
+
+            camera->eye = camera->eyeNext;
+            if (CVarGetInteger(CVAR_DEVELOPER_TOOLS("CameraOverride.Collision"), 1)) {
+                colChk.pos = camera->eyeNext;
+                Camera_BGCheckInfo(camera, &camera->at, &colChk);
+                camera->eye = colChk.pos;
+            }
+            break;
+        }
+        case CAM_OVERRIDE_FIXED_PAN:
+            camera->eye = sFixedEye;
+            camera->eyeNext = sFixedEye;
+            camera->at.x = Camera_LERPCeilF(focus.x, camera->at.x, 0.25f, 1.0f);
+            camera->at.y = Camera_LERPCeilF(focus.y, camera->at.y, 0.25f, 1.0f);
+            camera->at.z = Camera_LERPCeilF(focus.z, camera->at.z, 0.25f, 1.0f);
+            break;
+        case CAM_OVERRIDE_FIXED_LOCKED:
+        default:
+            camera->eye = sFixedEye;
+            camera->eyeNext = sFixedEye;
+            camera->at = sFixedAt;
+            break;
+    }
+
+    camera->dist = OLib_Vec3fDist(&camera->at, &camera->eye);
+    camera->roll = 0;
+}
+
 Vec3s Camera_Update(Camera* camera) {
     Vec3f viewAt;
     Vec3f viewEye;
@@ -7660,6 +7805,7 @@ Vec3s Camera_Update(Camera* camera) {
 
     if (camera->player != NULL) {
         Actor_GetWorldPosShapeRot(&curPlayerPosRot, &camera->player->actor);
+        curPlayerPosRot.pos.y -= Camera_HeldPlayerAimDrop(camera->player);
         camera->xzSpeed = playerXZSpeed = OLib_Vec3fDistXZ(&curPlayerPosRot.pos, &camera->playerPosRot.pos);
 
         camera->speedRatio = OLib_ClampMaxDist(playerXZSpeed / (func_8002DCE4(camera->player) * PCT(OREG(8))), 1.0f);
@@ -7739,7 +7885,9 @@ Vec3s Camera_Update(Camera* camera) {
     }
 
     static s16 sLastModeForReset = -1;
-    if (camera->mode != sLastModeForReset) {
+    // Only the main camera owns the free cam state. Subcameras (cutscenes, item cams) update through here too,
+    // and letting them touch this static made the mode ping-pong and drop manual mode every frame.
+    if (camera->thisIdx == MAIN_CAM && camera->mode != sLastModeForReset) {
         // Any time the mode changes (Pressing Z, talking, releasing Z), turn off Free Cam
         // so the vanilla camera can execute its initial snap and alignment.
         camera->play->manualCamera = false;
@@ -7765,6 +7913,8 @@ Vec3s Camera_Update(Camera* camera) {
         OLib_Vec3fDiffToVecSphGeo(&eyeAtAngle, &camera->at, &camera->eye);
         Camera_CalcAtDefault(camera, &eyeAtAngle, 0.0f, 0);
     }
+
+    Camera_ApplyDebugOverride(camera);
 
     if (camera->status == CAM_STAT_ACTIVE) {
         if ((gSaveContext.gameMode != GAMEMODE_NORMAL) && (gSaveContext.gameMode != GAMEMODE_END_CREDITS)) {

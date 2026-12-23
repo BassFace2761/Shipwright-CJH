@@ -116,6 +116,9 @@
 #define NA_BGM_NO_MUSIC 0x7F         // No bgm music is played
 #define NA_BGM_NATURE_SFX_RAIN 0x80  // Related to rain
 #define NA_BGM_DISABLED 0xFFFF
+// Audio editor slot only (never loaded): the fanfare used for fake item gets (ice traps).
+// Defaults to whatever NA_BGM_ITEM_GET plays.
+#define NA_BGM_FAKE_ITEM_GET 0x7F00
 
 typedef enum {
     /* 0 */ SEQ_PLAYER_BGM_MAIN,

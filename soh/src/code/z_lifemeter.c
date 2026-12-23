@@ -120,8 +120,92 @@ s16 sBeatingHeartsDDEnv[3];
 s16 sHeartsDDPrim[2][3];
 s16 sHeartsDDEnv[2][3];
 
+// #region SOH [Enhancement] Remake-style heart catch-up
+// sCatchRed is the red fill that's drawn. sCatchGhost is the white highlight drawn past it: on a gain it shows the
+// amount you're about to have and the red fills up into it; on damage the red drops at once and the white shows what
+// you lost, then drains away.
+#define HEART_CATCHUP_GAIN_DELAY 8  // updates before red starts filling into a gain
+#define HEART_CATCHUP_GAIN_STEP 6   // health units per update (a hair faster than the vanilla 4 so it can catch up)
+#define HEART_CATCHUP_LOSS_DELAY 15 // updates the lost amount stays white before draining
+#define HEART_CATCHUP_LOSS_STEP 3   // health units per update while draining
+
+static s16 sCatchRed = -1;
+static s16 sCatchGhost = -1;
+static s16 sCatchLastTarget = 0;
+static u8 sCatchGainDelay = 0;
+static u8 sCatchLossDelay = 0;
+
+static s32 HealthMeter_CatchUpEnabled(void) {
+    return CVarGetInteger(CVAR_ENHANCEMENT("HeartMeterCatchUp"), 0);
+}
+
+static void HealthMeter_ResetCatchUp(void) {
+    sCatchRed = -1;
+}
+
+static void HealthMeter_UpdateCatchUp(void) {
+    s16 health = gSaveContext.health;
+    s16 capacity = gSaveContext.healthCapacity;
+    s16 target = health + gSaveContext.healthAccumulator;
+
+    if (target > capacity) {
+        target = capacity;
+    }
+    if (target < health) {
+        target = health;
+    }
+
+    if ((sCatchRed < 0) || !HealthMeter_CatchUpEnabled()) {
+        sCatchRed = health;
+        sCatchGhost = target;
+        sCatchLastTarget = target;
+        sCatchGainDelay = sCatchLossDelay = 0;
+        return;
+    }
+
+    // Damage: red drops immediately, whatever was showing stays behind in white.
+    if (health < sCatchRed) {
+        sCatchGhost = MAX(sCatchGhost, sCatchRed);
+        sCatchRed = health;
+        sCatchLossDelay = HEART_CATCHUP_LOSS_DELAY;
+    }
+
+    // A new gain while the red is caught up: hold a moment so the white reads before it fills.
+    if ((target > sCatchLastTarget) && (sCatchGainDelay == 0) && (sCatchRed >= MIN(health, sCatchLastTarget))) {
+        sCatchGainDelay = HEART_CATCHUP_GAIN_DELAY;
+    }
+    sCatchLastTarget = target;
+
+    if (sCatchGhost < target) {
+        sCatchGhost = target;
+    }
+
+    if (sCatchGainDelay > 0) {
+        sCatchGainDelay--;
+    } else if (sCatchRed < health) {
+        sCatchRed = MIN(health, sCatchRed + HEART_CATCHUP_GAIN_STEP);
+    }
+
+    s16 floor = MAX(target, sCatchRed);
+    if (sCatchGhost > floor) {
+        if (sCatchLossDelay > 0) {
+            sCatchLossDelay--;
+        } else {
+            sCatchGhost = MAX(floor, sCatchGhost - HEART_CATCHUP_LOSS_STEP);
+        }
+    } else {
+        sCatchGhost = floor;
+    }
+
+    sCatchRed = CLAMP(sCatchRed, 0, capacity);
+    sCatchGhost = CLAMP(sCatchGhost, sCatchRed, capacity);
+}
+// #endregion
+
 void HealthMeter_Init(PlayState* play) {
     InterfaceContext* interfaceCtx = &play->interfaceCtx;
+
+    HealthMeter_ResetCatchUp();
     Color_RGB8 mainColor = { HEARTS_PRIM_R, HEARTS_PRIM_G, HEARTS_PRIM_B };
     if (CVarGetInteger(CVAR_COSMETIC("Consumable.Hearts.Changed"), 0)) {
         mainColor = CVarGetColor24(CVAR_COSMETIC("Consumable.Hearts.Value"), mainColor);
@@ -183,6 +267,8 @@ void HealthMeter_Update(PlayState* play) {
     Left_LM_Margin = CVarGetInteger(CVAR_COSMETIC("HUD.Margin.L"), 0);
     Right_LM_Margin = CVarGetInteger(CVAR_COSMETIC("HUD.Margin.R"), 0);
     Bottom_LM_Margin = CVarGetInteger(CVAR_COSMETIC("HUD.Margin.B"), 0);
+
+    HealthMeter_UpdateCatchUp();
 
     Color_RGB8 mainColor = { HEARTS_PRIM_R, HEARTS_PRIM_G, HEARTS_PRIM_B };
     if (CVarGetInteger(CVAR_COSMETIC("Consumable.Hearts.Changed"), 0)) {
@@ -337,6 +423,62 @@ static void* sHeartDDTextures[] = {
     gDefenseHeartThreeQuarterTex,
 };
 
+// Heart texture for a fill of 0-16 health units, using the same rules as the main loop (incl. True Quarter Hearts).
+static void* HealthMeter_GetHeartTex(s32 fill, s32 isDD, s32 isLastHeart) {
+    if (fill <= 0) {
+        return isDD ? gDefenseHeartEmptyTex : gHeartEmptyTex;
+    }
+    if (fill >= FULL_HEART_HEALTH) {
+        return isDD ? gDefenseHeartFullTex : gHeartFullTex;
+    }
+    if (CVarGetInteger(CVAR_ENHANCEMENT("TrueQuarterHearts"), 0)) {
+        if (fill <= 4) {
+            return isDD ? gDefenseHeartQuarterTex : gHeartQuarterTex;
+        } else if (fill <= 8) {
+            return isDD ? gDefenseHeartHalfTex : gHeartHalfTex;
+        } else if (fill <= 12 || isLastHeart) {
+            return isDD ? gDefenseHeartThreeQuarterTex : gHeartThreeQuarterTex;
+        }
+        return isDD ? gDefenseHeartFullTex : gHeartFullTex;
+    }
+    return isDD ? sHeartDDTextures[fill] : sHeartTextures[fill];
+}
+
+// Draws one heart with the white catch-up highlight in a single pass: tile 0 holds the heart at the white (ghost)
+// fill, tile 1 holds it at the red fill. Cycle 1 picks white-vs-border from tile 0, cycle 2 lays the red fill from
+// tile 1 over that. (In the second cycle TEXEL0 reads the *next* tile, as on hardware, which is tile 1 here.)
+// Normal hearts: fill = PRIM, border = ENV. Double Defense hearts: fill = ENV, border = PRIM. Colors are already set.
+static void HealthMeter_DrawCatchUpHeart(GraphicsContext* gfxCtx, Vtx* vtx, void* ghostTex, void* redTex, s32 isDD) {
+    OPEN_DISPS(gfxCtx);
+
+    Gfx_SetupDL_39Overlay(gfxCtx);
+    gDPSetCycleType(OVERLAY_DISP++, G_CYC_2CYCLE);
+    gDPSetRenderMode(OVERLAY_DISP++, G_RM_PASS, G_RM_XLU_SURF2);
+
+    if (isDD) {
+        gDPSetCombineLERP(OVERLAY_DISP++, 1, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0, ENVIRONMENT,
+                          COMBINED, TEXEL0, COMBINED, 0, 0, 0, COMBINED);
+    } else {
+        gDPSetCombineLERP(OVERLAY_DISP++, 1, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0, PRIMITIVE,
+                          COMBINED, TEXEL0, COMBINED, 0, 0, 0, COMBINED);
+    }
+
+    gDPLoadMultiBlock(OVERLAY_DISP++, ghostTex, 0, G_TX_RENDERTILE, G_IM_FMT_IA, G_IM_SIZ_8b, 16, 16, 0,
+                      G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD,
+                      G_TX_NOLOD);
+    gDPLoadMultiBlock(OVERLAY_DISP++, redTex, 0x80, G_TX_RENDERTILE + 1, G_IM_FMT_IA, G_IM_SIZ_8b, 16, 16, 0,
+                      G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD,
+                      G_TX_NOLOD);
+
+    gSPVertex(OVERLAY_DISP++, vtx, 4, 0);
+    gSP1Quadrangle(OVERLAY_DISP++, 0, 2, 3, 1, 0);
+
+    gDPPipeSync(OVERLAY_DISP++);
+    gDPSetCycleType(OVERLAY_DISP++, G_CYC_1CYCLE);
+
+    CLOSE_DISPS(gfxCtx);
+}
+
 s16 getHealthMeterXOffset() {
     s16 X_Margins;
     if (CVarGetInteger(CVAR_COSMETIC("HUD.Hearts.UseMargins"), 0) != 0)
@@ -404,7 +546,7 @@ void HealthMeter_Draw(PlayState* play) {
     static u32 epoch = 0;
     epoch++;
 
-    static sVisualHealth = -1;
+    static s16 sVisualHealth = -1;
 
     if (sVisualHealth == -1 || sVisualHealth < gSaveContext.health) {
         sVisualHealth = gSaveContext.health;
@@ -427,6 +569,10 @@ void HealthMeter_Draw(PlayState* play) {
     }
 
     s16 healthDrawVar = CVarGetInteger(CVAR_ENHANCEMENT("VisualHeartUpdate"), 0) ? sVisualHealth : gSaveContext.health;
+    s32 catchUp = HealthMeter_CatchUpEnabled() && (sCatchRed >= 0);
+    if (catchUp) {
+        healthDrawVar = sCatchRed;
+    }
     s32 curHeartFraction = healthDrawVar % FULL_HEART_HEALTH;
     s16 totalHeartCount = gSaveContext.healthCapacity / FULL_HEART_HEALTH;
     s16 fullHeartCount = healthDrawVar / FULL_HEART_HEALTH;
@@ -598,92 +744,116 @@ void HealthMeter_Draw(PlayState* play) {
             }
         }
 
-        if (curBgImgLoaded != heartBgImg) {
-            curBgImgLoaded = heartBgImg;
-            gDPLoadTextureBlock(OVERLAY_DISP++, heartBgImg, G_IM_FMT_IA, G_IM_SIZ_8b, 16, 16, 0,
-                                G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK,
-                                G_TX_NOLOD, G_TX_NOLOD);
-        }
+        s32 redFill = CLAMP(healthDrawVar - (i * FULL_HEART_HEALTH), 0, FULL_HEART_HEALTH);
+        s32 ghostFill = catchUp ? CLAMP(sCatchGhost - (i * FULL_HEART_HEALTH), 0, FULL_HEART_HEALTH) : 0;
 
-        if (i != fullHeartCount) {
-            if ((ddHeartCountMinusOne < 0) || (i > ddHeartCountMinusOne)) {
-                if (curCombineModeSet != 1) {
-                    curCombineModeSet = 1;
-                    Gfx_SetupDL_39Overlay(gfxCtx);
-                    gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE,
-                                      0, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
-                }
-            } else {
-                if (curCombineModeSet != 3) {
-                    curCombineModeSet = 3;
-                    Gfx_SetupDL_39Overlay(gfxCtx);
-                    gDPSetCombineLERP(OVERLAY_DISP++, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE,
-                                      0, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0);
-                }
-            }
-
-            temp3 = offsetY;
-            temp2 = offsetX;
-            temp4 = 1.0f;   // Heart texture size
-            temp4 /= 0.68f; // Hearts Scaled size
-            temp4 *= 1 << 10;
-            temp1 = 8.0f;
-            temp1 *= 0.68f;
-            /*gSPWideTextureRectangle(OVERLAY_DISP++, (s32)((temp2 - temp1) * 4), (s32)((temp3 - temp1) * 4),
-                                (s32)((temp2 + temp1) * 4), (s32)((temp3 + temp1) * 4), G_TX_RENDERTILE, 0, 0,
-                                (s32)temp4, (s32)temp4);*/
+        if (catchUp && (ghostFill > redFill)) {
+            s32 isDD = !((ddHeartCountMinusOne < 0) || (i > ddHeartCountMinusOne));
+            s32 isLast = (i == totalHeartCount - 1);
+            f32 scale = HeartsScale;
             Mtx* matrix = Graph_Alloc(gfxCtx, sizeof(Mtx));
-            Matrix_SetTranslateScaleMtx2(matrix,
-                                         HeartsScale,          // Scale X
-                                         HeartsScale,          // Scale Y
-                                         HeartsScale,          // Scale Z
-                                         -130 + offsetX,       // Pos X
-                                         (-94 + offsetY) * -1, // Pos Y
-                                         0.0f);                // Pos Z
+
+            if ((i == fullHeartCount) && !CVarGetInteger(CVAR_ENHANCEMENT("NoHUDHeartAnimation"), 0)) {
+                scale = HeartsScale + (HeartsScale / 3) - ((HeartsScale / 3) * sp144);
+            }
+            Matrix_SetTranslateScaleMtx2(matrix, scale, scale, scale, -130 + offsetX, (-94 + offsetY) * -1, 0.0f);
             gSPMatrix(OVERLAY_DISP++, matrix, G_MTX_MODELVIEW | G_MTX_LOAD);
-            gSPVertex(OVERLAY_DISP++, sp154, 4, 0);
-            gSP1Quadrangle(OVERLAY_DISP++, 0, 2, 3, 1, 0);
+
+            HealthMeter_DrawCatchUpHeart(gfxCtx, sp154, HealthMeter_GetHeartTex(ghostFill, isDD, isLast),
+                                         HealthMeter_GetHeartTex(redFill, isDD, isLast), isDD);
+
+            // Force the normal path to set its state up again on the next heart.
+            curBgImgLoaded = NULL;
+            curCombineModeSet = 0;
         } else {
-            if ((ddHeartCountMinusOne < 0) || (i > ddHeartCountMinusOne)) {
-                if (curCombineModeSet != 2) {
-                    curCombineModeSet = 2;
-                    Gfx_SetupDL_42Overlay(gfxCtx);
-                    gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE,
-                                      0, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
-                }
-            } else {
-                if (curCombineModeSet != 4) {
-                    curCombineModeSet = 4;
-                    Gfx_SetupDL_42Overlay(gfxCtx);
-                    gDPSetCombineLERP(OVERLAY_DISP++, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE,
-                                      0, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0);
-                }
+            if (curBgImgLoaded != heartBgImg) {
+                curBgImgLoaded = heartBgImg;
+                gDPLoadTextureBlock(OVERLAY_DISP++, heartBgImg, G_IM_FMT_IA, G_IM_SIZ_8b, 16, 16, 0,
+                                    G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK,
+                                    G_TX_NOLOD, G_TX_NOLOD);
             }
 
-            {
-                Mtx* matrix = Graph_Alloc(gfxCtx, sizeof(Mtx));
-
-                if (CVarGetInteger(CVAR_ENHANCEMENT("NoHUDHeartAnimation"), 0)) {
-                    Matrix_SetTranslateScaleMtx2(matrix,
-                                                 HeartsScale,          // Scale X
-                                                 HeartsScale,          // Scale Y
-                                                 HeartsScale,          // Scale Z
-                                                 -130 + offsetX,       // Pos X
-                                                 (-94 + offsetY) * -1, // Pos Y
-                                                 0.0f);
+            if (i != fullHeartCount) {
+                if ((ddHeartCountMinusOne < 0) || (i > ddHeartCountMinusOne)) {
+                    if (curCombineModeSet != 1) {
+                        curCombineModeSet = 1;
+                        Gfx_SetupDL_39Overlay(gfxCtx);
+                        gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE,
+                                          0, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
+                    }
                 } else {
-                    Matrix_SetTranslateScaleMtx2(matrix, HeartsScale + (HeartsScale / 3) - ((HeartsScale / 3) * sp144),
-                                                 HeartsScale + (HeartsScale / 3) - ((HeartsScale / 3) * sp144),
-                                                 HeartsScale + (HeartsScale / 3) - ((HeartsScale / 3) * sp144),
-                                                 -130 + offsetX,       // Pos X
-                                                 (-94 + offsetY) * -1, // Pos Y
-                                                 0.0f);
+                    if (curCombineModeSet != 3) {
+                        curCombineModeSet = 3;
+                        Gfx_SetupDL_39Overlay(gfxCtx);
+                        gDPSetCombineLERP(OVERLAY_DISP++, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE,
+                                          0, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0);
+                    }
                 }
 
+                temp3 = offsetY;
+                temp2 = offsetX;
+                temp4 = 1.0f;   // Heart texture size
+                temp4 /= 0.68f; // Hearts Scaled size
+                temp4 *= 1 << 10;
+                temp1 = 8.0f;
+                temp1 *= 0.68f;
+                /*gSPWideTextureRectangle(OVERLAY_DISP++, (s32)((temp2 - temp1) * 4), (s32)((temp3 - temp1) * 4),
+                                    (s32)((temp2 + temp1) * 4), (s32)((temp3 + temp1) * 4), G_TX_RENDERTILE, 0, 0,
+                                    (s32)temp4, (s32)temp4);*/
+                Mtx* matrix = Graph_Alloc(gfxCtx, sizeof(Mtx));
+                Matrix_SetTranslateScaleMtx2(matrix,
+                                             HeartsScale,          // Scale X
+                                             HeartsScale,          // Scale Y
+                                             HeartsScale,          // Scale Z
+                                             -130 + offsetX,       // Pos X
+                                             (-94 + offsetY) * -1, // Pos Y
+                                             0.0f);                // Pos Z
                 gSPMatrix(OVERLAY_DISP++, matrix, G_MTX_MODELVIEW | G_MTX_LOAD);
                 gSPVertex(OVERLAY_DISP++, sp154, 4, 0);
                 gSP1Quadrangle(OVERLAY_DISP++, 0, 2, 3, 1, 0);
+            } else {
+                if ((ddHeartCountMinusOne < 0) || (i > ddHeartCountMinusOne)) {
+                    if (curCombineModeSet != 2) {
+                        curCombineModeSet = 2;
+                        Gfx_SetupDL_42Overlay(gfxCtx);
+                        gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE,
+                                          0, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
+                    }
+                } else {
+                    if (curCombineModeSet != 4) {
+                        curCombineModeSet = 4;
+                        Gfx_SetupDL_42Overlay(gfxCtx);
+                        gDPSetCombineLERP(OVERLAY_DISP++, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE,
+                                          0, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0);
+                    }
+                }
+
+                {
+                    Mtx* matrix = Graph_Alloc(gfxCtx, sizeof(Mtx));
+
+                    if (CVarGetInteger(CVAR_ENHANCEMENT("NoHUDHeartAnimation"), 0)) {
+                        Matrix_SetTranslateScaleMtx2(matrix,
+                                                     HeartsScale,          // Scale X
+                                                     HeartsScale,          // Scale Y
+                                                     HeartsScale,          // Scale Z
+                                                     -130 + offsetX,       // Pos X
+                                                     (-94 + offsetY) * -1, // Pos Y
+                                                     0.0f);
+                    } else {
+                        Matrix_SetTranslateScaleMtx2(matrix, HeartsScale + (HeartsScale / 3) - ((HeartsScale / 3) * sp144),
+                                                     HeartsScale + (HeartsScale / 3) - ((HeartsScale / 3) * sp144),
+                                                     HeartsScale + (HeartsScale / 3) - ((HeartsScale / 3) * sp144),
+                                                     -130 + offsetX,       // Pos X
+                                                     (-94 + offsetY) * -1, // Pos Y
+                                                     0.0f);
+                    }
+
+                    gSPMatrix(OVERLAY_DISP++, matrix, G_MTX_MODELVIEW | G_MTX_LOAD);
+                    gSPVertex(OVERLAY_DISP++, sp154, 4, 0);
+                    gSP1Quadrangle(OVERLAY_DISP++, 0, 2, 3, 1, 0);
+                }
             }
+
         }
 
         offsetX += 10.0f;

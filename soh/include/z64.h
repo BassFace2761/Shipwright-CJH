@@ -93,10 +93,16 @@ typedef struct {
     /* 0x14 */ s16  data[REG_GROUPS * REG_PER_GROUP]; // 0xAE0 entries
 } GameInfo; // size = 0x15D4
 
+// SoH [CJH] Enlarged display list arenas. Vanilla: POLY_OPA 0x2FC0, POLY_XLU 0x1000 Gfx.
+// On 64-bit PC a Gfx is 16 bytes, and POLY_OPA also holds every Graph_Alloc (vertices, matrices).
+// When an arena overflows, Graph_Update silently drops the frame. Offsets below are vanilla-only.
+#define GFXPOOL_POLY_OPA_SIZE (0x2FC0 * 8)
+#define GFXPOOL_POLY_XLU_SIZE (0x1000 * 8)
+
 typedef struct {
     /* 0x00000 */ u16 headMagic; // GFXPOOL_HEAD_MAGIC
-    /* 0x00008 */ Gfx polyOpaBuffer[0x2FC0];
-    /* 0x0BF08 */ Gfx polyXluBuffer[0x1000];
+    /* 0x00008 */ Gfx polyOpaBuffer[GFXPOOL_POLY_OPA_SIZE];
+    /* 0x0BF08 */ Gfx polyXluBuffer[GFXPOOL_POLY_XLU_SIZE];
     /* 0x0FF08 */ Gfx overlayBuffer[0x800];
     /* 0x11F08 */ Gfx workBuffer[0x100];
     /* 0x11308 */ Gfx unusedBuffer[0x40];

@@ -457,7 +457,9 @@ void EnItem00_Init(Actor* thisx, PlayState* play) {
             this->actor.world.rot.x = 0x4000;
             break;
         case ITEM00_SWORD_MASTER:
-            EnItem00_SetObjectDependency(this, play, RG_MASTER_SWORD);
+            // There is no vanilla get-item Master Sword object. The model is drawn from resources, so depend on
+            // gameplay_keep (always loaded) instead of an object that may not be in the room.
+            this->actor.objBankIndex = 0;
             Actor_SetScale(&this->actor, 0.5f);
             this->scale = 0.5f;
             yOffset = 0.0f;
@@ -507,7 +509,8 @@ void EnItem00_Init(Actor* thisx, PlayState* play) {
             this->actor.world.rot.x = 0x4000;
             break;
         case ITEM00_BOOTS_KOKIRI:
-            EnItem00_SetObjectDependency(this, play, OBJECT_GI_BOOTS_2);
+            // No vanilla Kokiri Boots model; GID_BOOTS_KOKIRI draws a placeholder from resources.
+            this->actor.objBankIndex = 0;
             Actor_SetScale(&this->actor, 0.5f);
             this->scale = 0.5f;
             yOffset = 0.0f;
@@ -1118,6 +1121,15 @@ void EnItem00_Update(Actor* thisx, PlayState* play) {
         case ITEM00_TUNIC_GORON:
             getItemId = GI_TUNIC_GORON;
             break;
+        case ITEM00_BOOTS_KOKIRI:
+            getItemId = GI_BOOTS_KOKIRI;
+            break;
+        case ITEM00_BOOTS_IRON:
+            getItemId = GI_BOOTS_IRON;
+            break;
+        case ITEM00_BOOTS_HOVER:
+            getItemId = GI_BOOTS_HOVER;
+            break;
         case ITEM00_HOOKSHOT:
             getItemId = GI_HOOKSHOT;
             break;
@@ -1171,6 +1183,9 @@ void EnItem00_Update(Actor* thisx, PlayState* play) {
         case ITEM00_LENS:
         case ITEM00_HAMMER:
         case ITEM00_BOTTLE:
+        case ITEM00_BOOTS_KOKIRI:
+        case ITEM00_BOOTS_IRON:
+        case ITEM00_BOOTS_HOVER:
             if (Actor_HasParent(&this->actor, play)) {
                 Flags_SetCollectible(play, this->collectibleFlag);
                 Actor_Kill(&this->actor);
@@ -1403,6 +1418,15 @@ void EnItem00_Draw(Actor* thisx, PlayState* play) {
                 break;
             case ITEM00_TUNIC_GORON:
                 GetItem_Draw(play, GID_TUNIC_GORON);
+                break;
+            case ITEM00_BOOTS_KOKIRI:
+                GetItem_Draw(play, GID_BOOTS_KOKIRI);
+                break;
+            case ITEM00_BOOTS_IRON:
+                GetItem_Draw(play, GID_BOOTS_IRON);
+                break;
+            case ITEM00_BOOTS_HOVER:
+                GetItem_Draw(play, GID_BOOTS_HOVER);
                 break;
             case ITEM00_HOOKSHOT:
                 GetItem_Draw(play, GID_HOOKSHOT);

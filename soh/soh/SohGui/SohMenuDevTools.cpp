@@ -24,6 +24,13 @@ DebugLogOption defaultLogLevel = DEBUG_LOG_TRACE;
 DebugLogOption defaultLogLevel = DEBUG_LOG_INFO;
 #endif
 
+static const std::map<int32_t, const char*> cameraOverrideModes = {
+    { 0, "Off" },
+    { 1, "Bird's-eye" },
+    { 2, "Fixed (Pan)" },
+    { 3, "Fixed (Locked)" },
+};
+
 static const std::map<int32_t, const char*> debugSaveFileModes = {
     { 0, "Off" },
     { 1, "Vanilla" },
@@ -118,6 +125,38 @@ void SohMenu::AddMenuDevTools() {
         .PreFunc([](WidgetInfo& info) { info.isHidden = mSohMenu->disabledMap.at(DISABLE_FOR_DEBUG_MODE_OFF).active; });
 
     path.column = SECTION_COLUMN_2;
+    AddWidget(path, "Camera Override", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Camera Override", WIDGET_CVAR_COMBOBOX)
+        .CVar(CVAR_DEVELOPER_TOOLS("CameraOverride.Mode"))
+        .Options(ComboboxOptions()
+                     .Tooltip("Forces the main camera into a fixed style, overriding every camera setting and mode.\n\n"
+                              "Bird's-eye: high overhead view that follows Link.\n"
+                              "Fixed (Pan): camera stays where it was when enabled, but turns to follow Link.\n"
+                              "Fixed (Locked): camera and view are frozen where they were when enabled.\n\n"
+                              "Fixed modes re-anchor when you change rooms.")
+                     .ComboMap(cameraOverrideModes)
+                     .DefaultIndex(0));
+    AddWidget(path, "Bird's-eye Distance: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_DEVELOPER_TOOLS("CameraOverride.Distance"))
+        .Options(IntSliderOptions().Min(150).Max(2000).DefaultValue(600))
+        .PreFunc([](WidgetInfo& info) {
+            info.isHidden = CVarGetInteger(CVAR_DEVELOPER_TOOLS("CameraOverride.Mode"), 0) != 1;
+        });
+    AddWidget(path, "Bird's-eye Angle: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_DEVELOPER_TOOLS("CameraOverride.Pitch"))
+        .Options(IntSliderOptions().Tooltip("Degrees above Link. 85 is nearly straight down.").Min(30).Max(85).DefaultValue(75))
+        .PreFunc([](WidgetInfo& info) {
+            info.isHidden = CVarGetInteger(CVAR_DEVELOPER_TOOLS("CameraOverride.Mode"), 0) != 1;
+        });
+    AddWidget(path, "Bird's-eye Wall Collision", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_DEVELOPER_TOOLS("CameraOverride.Collision"))
+        .Options(CheckboxOptions()
+                     .Tooltip("Pull the camera in under ceilings instead of looking through them.")
+                     .DefaultValue(true))
+        .PreFunc([](WidgetInfo& info) {
+            info.isHidden = CVarGetInteger(CVAR_DEVELOPER_TOOLS("CameraOverride.Mode"), 0) != 1;
+        });
+
     AddWidget(path, "Warping", WIDGET_SEPARATOR_TEXT);
     AddWidget(path, "Better Debug Warp Screen", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_DEVELOPER_TOOLS("BetterDebugWarpScreen"))
@@ -153,6 +192,11 @@ void SohMenu::AddMenuDevTools() {
     // Save Editor
     path.sidebarName = "Save Editor";
     AddSidebarEntry("Dev Tools", path.sidebarName, 1);
+    AddWidget(path, "Texture Pack Icons", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_DEVELOPER_TOOLS("SaveEditorPackIcons"))
+        .Options(CheckboxOptions().Tooltip(
+            "Use icons from your active texture packs in the Save Editor. Icons that no pack replaces keep their "
+            "original look.\n\nRequires \"Enable Mods\" to be on."));
     AddWidget(path, "Popout Save Editor", WIDGET_WINDOW_BUTTON)
         .CVar(CVAR_WINDOW("SaveEditor"))
         .WindowName("Save Editor")

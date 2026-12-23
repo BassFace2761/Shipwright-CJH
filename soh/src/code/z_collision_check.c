@@ -2626,6 +2626,17 @@ void CollisionCheck_AC(PlayState* play, CollisionCheckContext* colChkCtx, Collid
                 if (!(colAT->atFlags & AT_SELF) && colAT->actor != NULL && colAC->actor == colAT->actor) {
                     continue;
                 }
+                // #region SOH [Enhancement] Roll hits (MM style) only reach grass, pots and other props, never
+                // enemies or bosses, so no damage table entries are needed for them. With Iron Boots on, rolls hit
+                // everything (like Twilight Princess).
+                if ((colAT->actor != NULL) && (colAT->actor->id == ACTOR_PLAYER) && (colAC->actor != NULL) &&
+                    ((colAC->actor->category == ACTORCAT_ENEMY) || (colAC->actor->category == ACTORCAT_BOSS)) &&
+                    Player_IsRolling((Player*)colAT->actor) &&
+                    (((Player*)colAT->actor)->currentBoots != PLAYER_BOOTS_IRON) &&
+                    (((Player*)colAT->actor)->currentBoots != PLAYER_BOOTS_IRON_UNDERWATER)) {
+                    continue;
+                }
+                // #endregion
                 sACVsFuncs[colAT->shape][colAC->shape](play, colChkCtx, colAT, colAC);
             }
         }

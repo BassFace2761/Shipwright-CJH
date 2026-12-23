@@ -79,7 +79,8 @@
 
 #define SWORD_EQUIP_TO_PLAYER(swordEquip) (swordEquip)
 #define SHIELD_EQUIP_TO_PLAYER(shieldEquip) (shieldEquip)
-#define TUNIC_EQUIP_TO_PLAYER(tunicEquip) ((tunicEquip) - 1)
+// Equip value 0 means the tunic was taken (e.g. stolen by a Like-Like). Map it to PLAYER_TUNIC_NONE instead of -1.
+#define TUNIC_EQUIP_TO_PLAYER(tunicEquip) (((tunicEquip) == 0) ? PLAYER_TUNIC_NONE : ((tunicEquip) - 1))
 #define BOOTS_EQUIP_TO_PLAYER(bootsEquip) ((bootsEquip) - 1)
 
 #define CUR_UPG_VALUE(upg) ((s32)(gSaveContext.inventory.upgrades & gUpgradeMasks[upg]) >> gUpgradeShifts[upg])

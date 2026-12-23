@@ -8,11 +8,15 @@ struct PlayState;
 
 /* Effects */
 
-#define SPARK_COUNT 3
+// SoH [CJH] Raised particle limits. Vanilla: 3 sparks, 3 shield particles, 85 (0x55) soft sprites.
+// Each shield particle also takes one of the 32 slots in z_lights.c, so keep that count low.
+// Each live soft sprite uses up to about 18 POLY_XLU commands, so check GFXPOOL_POLY_XLU_SIZE before raising that one.
+#define SPARK_COUNT 16
 #define BLURE_COUNT 25
-#define SHIELD_PARTICLE_COUNT 3
+#define SHIELD_PARTICLE_COUNT 8
+#define EFFECT_SS_TABLE_SIZE 512
 
-#define TOTAL_EFFECT_COUNT SPARK_COUNT + BLURE_COUNT + SHIELD_PARTICLE_COUNT
+#define TOTAL_EFFECT_COUNT (SPARK_COUNT + BLURE_COUNT + SHIELD_PARTICLE_COUNT)
 
 typedef enum {
     TRAIL_TYPE_REST,

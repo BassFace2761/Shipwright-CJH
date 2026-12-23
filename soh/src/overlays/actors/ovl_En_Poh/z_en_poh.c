@@ -488,7 +488,7 @@ void func_80ADEAC4(EnPoh* this, PlayState* play) {
         this->unk_198--;
     }
     EnPoh_MoveTowardsPlayerHeight(this, play);
-    if (this->actor.xzDistToPlayer < 200.0f) {
+    if ((this->actor.xzDistToPlayer < 200.0f) && !GET_PLAYER(play)->swallowed) {
         func_80ADE1BC(this);
     } else if (this->unk_198 == 0) {
         EnPoh_SetupIdle(this);
@@ -506,7 +506,8 @@ void EnPoh_Idle(EnPoh* this, PlayState* play) {
     }
     func_80ADEA5C(this);
     EnPoh_MoveTowardsPlayerHeight(this, play);
-    if (this->actor.xzDistToPlayer < 200.0f && this->unk_198 < 19) {
+    // Keep drifting idly instead of approaching while Link is swallowed by a Like-Like
+    if (this->actor.xzDistToPlayer < 200.0f && this->unk_198 < 19 && !GET_PLAYER(play)->swallowed) {
         func_80ADE1BC(this);
     } else if (this->unk_198 == 0) {
         if (Rand_ZeroOne() < 0.1f) {
@@ -538,7 +539,7 @@ void func_80ADEC9C(EnPoh* this, PlayState* play) {
         Math_ScaledStepToS(&this->actor.world.rot.y, this->actor.yawTowardsPlayer, 0x71C);
     }
     EnPoh_MoveTowardsPlayerHeight(this, play);
-    if (this->actor.xzDistToPlayer > 280.0f) {
+    if ((this->actor.xzDistToPlayer > 280.0f) || player->swallowed) {
         EnPoh_SetupIdle(this);
     } else if (this->unk_198 == 0 && this->actor.xzDistToPlayer < 140.0f &&
                !Player_IsFacingActor(&this->actor, 0x2AAA, play)) {
@@ -558,7 +559,11 @@ void EnPoh_Attack(EnPoh* this, PlayState* play) {
         }
     }
     EnPoh_MoveTowardsPlayerHeight(this, play);
-    if (this->unk_198 >= 10) {
+    if ((this->unk_198 >= 10) && GET_PLAYER(play)->swallowed) {
+        // Cancel the wind-up while Link is swallowed by a Like-Like
+        EnPoh_SetupIdle(this);
+        this->unk_198 = 23;
+    } else if (this->unk_198 >= 10) {
         Math_ScaledStepToS(&this->actor.world.rot.y, this->actor.yawTowardsPlayer, 0xE38);
     } else if (this->unk_198 == 9) {
         this->actor.speedXZ = 5.0f;
@@ -1187,8 +1192,9 @@ void EnPoh_DrawSoul(Actor* thisx, PlayState* play) {
     } else {
         Gfx_SetupDL_25Xlu(play->state.gfxCtx);
         gSPSegment(POLY_XLU_DISP++, 0x08,
-                   Gfx_TwoTexScroll(play->state.gfxCtx, 0, 0, 0, 0x20, 0x40, 1, 0,
-                                    (this->visibilityTimer * this->info->unk_8) % 512U, 0x20, 0x80));
+                   Gfx_TwoTexScrollEx(play->state.gfxCtx, 0, 0, 0, 0x20, 0x40, 1, 0,
+                                      (this->visibilityTimer * this->info->unk_8) % 512U, 0x20, 0x80, 0, 0, 0,
+                                      this->info->unk_8));
         gDPSetPrimColor(POLY_XLU_DISP++, 0x80, 0x80, this->info->primColor.r, this->info->primColor.g,
                         this->info->primColor.b, this->lightColor.a);
         gDPSetEnvColor(POLY_XLU_DISP++, this->lightColor.r, this->lightColor.g, this->lightColor.b, 255);

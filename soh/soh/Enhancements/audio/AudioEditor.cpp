@@ -46,7 +46,7 @@ extern std::shared_ptr<SohMenu> mSohMenu;
 // used to ensure we have enough to shuffle
 #define SEQ_COUNT_BGM_WORLD 30
 #define SEQ_COUNT_BGM_BATTLE 6
-#define SEQ_COUNT_FANFARE 15
+#define SEQ_COUNT_FANFARE 16
 #define SEQ_COUNT_OCARINA 12
 #define SEQ_COUNT_NOSHUFFLE 6
 #define SEQ_COUNT_BGM_EVENT 17
@@ -149,7 +149,7 @@ void RandomizeGroup(SeqType type, bool manual = true) {
         if ((seqData.category & type) && CVarGetInteger(cvarLockKey.c_str(), 0) == 0) {
             // Only save authentic sequence CVars
             if ((((seqData.category & SEQ_BGM_CUSTOM) || seqData.category == SEQ_FANFARE) &&
-                 seqData.sequenceId >= MAX_AUTHENTIC_SEQID) ||
+                 seqData.sequenceId >= MAX_AUTHENTIC_SEQID && seqData.sequenceId != NA_BGM_FAKE_ITEM_GET) ||
                 seqData.canBeReplaced == false) {
                 continue;
             }
@@ -164,7 +164,8 @@ void ResetGroup(const std::map<u16, SequenceInfo>& map, SeqType type) {
     for (const auto& [defaultValue, seqData] : map) {
         if (seqData.category == type) {
             // Only save authentic sequence CVars
-            if (seqData.category == SEQ_FANFARE && defaultValue >= MAX_AUTHENTIC_SEQID) {
+            if (seqData.category == SEQ_FANFARE && defaultValue >= MAX_AUTHENTIC_SEQID &&
+                defaultValue != NA_BGM_FAKE_ITEM_GET) {
                 continue;
             }
             const std::string cvarKey = AudioCollection::Instance->GetCvarKey(seqData.sfxKey);
@@ -180,7 +181,8 @@ void LockGroup(const std::map<u16, SequenceInfo>& map, SeqType type) {
     for (const auto& [defaultValue, seqData] : map) {
         if (seqData.category == type) {
             // Only save authentic sequence CVars
-            if (seqData.category == SEQ_FANFARE && defaultValue >= MAX_AUTHENTIC_SEQID) {
+            if (seqData.category == SEQ_FANFARE && defaultValue >= MAX_AUTHENTIC_SEQID &&
+                defaultValue != NA_BGM_FAKE_ITEM_GET) {
                 continue;
             }
             const std::string cvarKey = AudioCollection::Instance->GetCvarKey(seqData.sfxKey);
@@ -194,7 +196,8 @@ void UnlockGroup(const std::map<u16, SequenceInfo>& map, SeqType type) {
     for (const auto& [defaultValue, seqData] : map) {
         if (seqData.category == type) {
             // Only save authentic sequence CVars
-            if (seqData.category == SEQ_FANFARE && defaultValue >= MAX_AUTHENTIC_SEQID) {
+            if (seqData.category == SEQ_FANFARE && defaultValue >= MAX_AUTHENTIC_SEQID &&
+                defaultValue != NA_BGM_FAKE_ITEM_GET) {
                 continue;
             }
             const std::string cvarKey = AudioCollection::Instance->GetCvarKey(seqData.sfxKey);
@@ -236,7 +239,10 @@ void DrawPreviewButton(uint16_t sequenceId, std::string sfxKey, SeqType sequence
                     Audio_OcaSetSongPlayback(9, 1);
                 } else {
                     // TODO: Cant do both here, so have to click preview button twice
-                    PreviewSequence(sequenceId);
+                    // The fake item get slot has no sequence of its own; preview what it falls back to.
+                    PreviewSequence(sequenceId == NA_BGM_FAKE_ITEM_GET
+                                        ? AudioCollection::Instance->GetReplacementSequence(NA_BGM_ITEM_GET)
+                                        : sequenceId);
                     CVarSetInteger(CVAR_AUDIO("Playing"), sequenceId);
                 }
             }
@@ -317,7 +323,7 @@ void Draw_SfxTab(const std::string& tabId, SeqType type, const std::string& tabN
         }
         // Do not display custom sequences in the list
         if ((((seqData.category & SEQ_BGM_CUSTOM) || seqData.category == SEQ_FANFARE) &&
-             defaultValue >= MAX_AUTHENTIC_SEQID) ||
+             defaultValue >= MAX_AUTHENTIC_SEQID && defaultValue != NA_BGM_FAKE_ITEM_GET) ||
             seqData.canBeReplaced == false) {
             continue;
         }
@@ -345,7 +351,10 @@ void Draw_SfxTab(const std::string& tabId, SeqType type, const std::string& tabN
         ImGui::PushItemWidth(-FLT_MIN);
         const int initialValue = map.contains(currentValue) ? currentValue : defaultValue;
         UIWidgets::PushStyleCombobox(THEME_COLOR);
-        if (ImGui::BeginCombo(hiddenKey.c_str(), map.at(initialValue).label.c_str())) {
+        // The fake item get slot has no sequence of its own; its default means "same as Obtain Item".
+        const char* comboPreview = initialValue == NA_BGM_FAKE_ITEM_GET ? "Same as Obtain Item"
+                                                                        : map.at(initialValue).label.c_str();
+        if (ImGui::BeginCombo(hiddenKey.c_str(), comboPreview)) {
             for (const auto& [value, seqData] : map) {
                 // If excluded as a replacement sequence, don't show in other dropdowns except the effect's own
                 // dropdown.
@@ -354,7 +363,9 @@ void Draw_SfxTab(const std::string& tabId, SeqType type, const std::string& tabN
                     continue;
                 }
 
-                if (ImGui::Selectable(seqData.label.c_str())) {
+                const char* optionLabel =
+                    value == NA_BGM_FAKE_ITEM_GET ? "Same as Obtain Item" : seqData.label.c_str();
+                if (ImGui::Selectable(optionLabel)) {
                     CVarSetInteger(cvarKey.c_str(), value);
                     Ship::Context::GetInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
                     UpdateCurrentBGM(defaultValue, type);

@@ -12,6 +12,10 @@
 extern "C" {
 #include <z64.h>
 #include "src/overlays/actors/ovl_En_Rr/z_en_rr.h"
+
+// Set to 1 for feature testing: every Like-Like entry spawns params 0 (normal size, steal, floor, roaming) and every
+// Rupee-Like entry params 1 (green-rupee Rupee-Like), instead of a random preset (sEnRrStealPresets / sEnRrDrainPresets).
+#define EN_RR_TEST_DEFAULT_TYPE_ONLY 0
 #include "src/overlays/actors/ovl_En_GeldB/z_en_geldb.h"
 
 extern PlayState* gPlayState;
@@ -69,8 +73,7 @@ const char* enemyCVarList[RANDOMIZED_ENEMY_SPAWN_TABLE_SIZE] = {
     CVAR_ENHANCEMENT("RandomizedEnemyList.Keese"),
     CVAR_ENHANCEMENT("RandomizedEnemyList.LargeBaba"),
     CVAR_ENHANCEMENT("RandomizedEnemyList.LikeLike"),
-    CVAR_ENHANCEMENT("RandomizedEnemyList.LikeLike"),
-    CVAR_ENHANCEMENT("RandomizedEnemyList.LikeLike"),
+    CVAR_ENHANCEMENT("RandomizedEnemyList.RupeeLike"),
     CVAR_ENHANCEMENT("RandomizedEnemyList.Lizalfos"),
     CVAR_ENHANCEMENT("RandomizedEnemyList.MadScrub"),
     CVAR_ENHANCEMENT("RandomizedEnemyList.NormalWolfos"),
@@ -134,9 +137,8 @@ const char* enemyNameList[RANDOMIZED_ENEMY_SPAWN_TABLE_SIZE] = {
     "Invisible Stalfos",
     "Keese",
     "Large Deku Baba",
-    "Random Like-Like 1",
-    "Random Like-Like 2",
-    "Random Like-Like 3",
+    "Like-Like",
+    "Rupee-Like",
     "Lizalfos",
     "Mad Scrub",
     "Wolfos (Normal)",
@@ -203,9 +205,8 @@ static EnemyEntry randomizedEnemySpawnTable[RANDOMIZED_ENEMY_SPAWN_TABLE_SIZE] =
     { ACTOR_EN_DEKUBABA, 1 },      // Deku Baba (large)
     // Doesn't work (reliant on surface, without a spawner it kills itself too quickly)
     // { ACTOR_EN_REEBA, 0 },       // Leever
-    { ACTOR_EN_RR, 0 },         // Random Like-Like 1
-    { ACTOR_EN_RR, 0 },         // Random Like-Like 2
-    { ACTOR_EN_RR, 0 },         // Random Like-Like 3
+    { ACTOR_EN_RR, 0 },         // Like-Like (STEAL: a random preset from sEnRrStealPresets)
+    { ACTOR_EN_RR, 1 },         // Rupee-Like (DRAIN: a random preset from sEnRrDrainPresets)
     { ACTOR_EN_ZF, -1 },        // Lizalfos
     { ACTOR_EN_DEKUNUTS, 768 }, // Mad Scrub (triple attack) (projectiles don't work)
     { ACTOR_EN_WF, 0 },         // Wolfos (normal)
@@ -284,6 +285,28 @@ static int enemiesToRandomize[] = {
     ACTOR_EN_SKB,       // Stalchild
     ACTOR_EN_CROW,      // Guay
     ACTOR_EN_SKJ,       // Skull Kid
+};
+
+// Like-Like presets the enemy randomizer may spawn (EnRr params, z_en_rr.h / z_en_rr.c):
+// bit 0 base (STEAL/DRAIN), bits 1-2 drain subtype, bits 4-5 size, bit 6 ceiling, bit 7 stationary,
+// bits 8-9 the Rupee-Like's rupee (0 green, 1 blue, 2 red).
+#define EN_RR_PRESET(base, drain, size, orient, move, rupee) \
+    ((base) | ((drain) << 1) | ((size) << 4) | ((orient) << 6) | ((move) << 7) | ((rupee) << 8))
+
+static const uint16_t sEnRrStealPresets[] = {
+    EN_RR_PRESET(RR_BASE_STEAL, 0, RR_SIZE_NORMAL, RR_ORIENT_FLOOR, RR_MOVE_ROAMING, 0), // normal, mobile, floor
+    EN_RR_PRESET(RR_BASE_STEAL, 0, RR_SIZE_SMALL, RR_ORIENT_FLOOR, RR_MOVE_ROAMING, 0),  // small, mobile, floor
+    EN_RR_PRESET(RR_BASE_STEAL, 0, RR_SIZE_GIANT, RR_ORIENT_FLOOR, RR_MOVE_ROAMING, 0),  // giant, mobile, floor
+    EN_RR_PRESET(RR_BASE_STEAL, 0, RR_SIZE_NORMAL, RR_ORIENT_FLOOR, RR_MOVE_STAT, 0),    // normal, stationary, floor
+    EN_RR_PRESET(RR_BASE_STEAL, 0, RR_SIZE_NORMAL, RR_ORIENT_CEIL, RR_MOVE_ROAMING, 0),  // normal, mobile, ceiling
+};
+
+static const uint16_t sEnRrDrainPresets[] = {
+    EN_RR_PRESET(RR_BASE_DRAIN, RR_DRAIN_RUPEE, RR_SIZE_NORMAL, RR_ORIENT_FLOOR, RR_MOVE_ROAMING, 0), // Rupee-Like (green)
+    EN_RR_PRESET(RR_BASE_DRAIN, RR_DRAIN_RUPEE, RR_SIZE_NORMAL, RR_ORIENT_FLOOR, RR_MOVE_ROAMING, 1), // Rupee-Like (blue)
+    EN_RR_PRESET(RR_BASE_DRAIN, RR_DRAIN_RUPEE, RR_SIZE_NORMAL, RR_ORIENT_FLOOR, RR_MOVE_ROAMING, 2), // Rupee-Like (red)
+    EN_RR_PRESET(RR_BASE_DRAIN, RR_DRAIN_LIFE, RR_SIZE_NORMAL, RR_ORIENT_FLOOR, RR_MOVE_ROAMING, 0),  // Life-Like (heart)
+    EN_RR_PRESET(RR_BASE_DRAIN, RR_DRAIN_MAGIC, RR_SIZE_NORMAL, RR_ORIENT_FLOOR, RR_MOVE_ROAMING, 0), // Magic-Like (jar)
 };
 
 extern "C" uint8_t GetRandomizedEnemy(PlayState* play, int16_t* actorId, f32* posX, f32* posY, f32* posZ, int16_t* rotX,
@@ -376,15 +399,22 @@ extern "C" uint8_t GetRandomizedEnemy(PlayState* play, int16_t* actorId, f32* po
         *params = randomEnemy.params;
 
         if (*actorId == ACTOR_EN_RR) {
-            uint16_t newParams = 0;
-            
-            // SOH Random(min, max) is exclusive on the max value.
-            newParams |= Random(0, 2);        // Bit 0: Base Type (0=Steal, 1=Drain)
-            newParams |= (Random(0, 3) << 1); // Bits 1-2: Drain Subtype (0=Rupee, 1=Life, 2=Magic)
-            newParams |= (Random(0, 3) << 4); // Bits 4-5: Size (0=Norm, 1=Small, 2=Giant)
-            newParams |= (Random(0, 2) << 6); // Bit 6: Orientation (0=Floor, 1=Ceil)
-            newParams |= (Random(0, 2) << 7); // Bit 7: Movement (0=Roam, 1=Stat)
-            
+            // The entry picked STEAL (Like-Like) or DRAIN (Rupee-Like) in its params' bit 0; the type is then one of
+            // that base's presets. SOH Random(min, max) is exclusive on the max value.
+            bool drain = (randomEnemy.params & 1) == RR_BASE_DRAIN;
+            uint16_t newParams;
+
+#if EN_RR_TEST_DEFAULT_TYPE_ONLY
+            newParams = drain ? EN_RR_PRESET(RR_BASE_DRAIN, RR_DRAIN_RUPEE, RR_SIZE_NORMAL, RR_ORIENT_FLOOR, RR_MOVE_ROAMING, 0)
+                              : 0;
+#else
+            if (drain) {
+                newParams = sEnRrDrainPresets[Random(0, ARRAY_COUNT(sEnRrDrainPresets))];
+            } else {
+                newParams = sEnRrStealPresets[Random(0, ARRAY_COUNT(sEnRrStealPresets))];
+            }
+#endif
+
             *params = newParams;
 
             if ((newParams >> 6) & 1) {
@@ -436,44 +466,91 @@ extern "C" uint8_t GetRandomizedEnemy(PlayState* play, int16_t* actorId, f32* po
 }
 
 static std::vector<EnemyEntry> selectedEnemyList;
+// Parallel to selectedEnemyList: how many "tickets" each enemy has in the draw (all 1 when weights are off)
+static std::vector<int32_t> selectedEnemyWeights;
+
+// "RandomizedEnemyList.<Name>" -> "RandomizedEnemyWeight.<Name>"
+const char* GetEnemyWeightCVar(int index) {
+    static std::vector<std::string> weightCVars;
+    if (weightCVars.empty()) {
+        for (int i = 0; i < RANDOMIZED_ENEMY_SPAWN_TABLE_SIZE; i++) {
+            std::string name = enemyCVarList[i];
+            size_t pos = name.find("RandomizedEnemyList.");
+            if (pos != std::string::npos) {
+                name.replace(pos, strlen("RandomizedEnemyList."), "RandomizedEnemyWeight.");
+            }
+            weightCVars.push_back(name);
+        }
+    }
+    return weightCVars[index].c_str();
+}
 
 void GetSelectedEnemies() {
+    bool weighted = CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemyWeighted"), 0);
+
     selectedEnemyList.clear();
+    selectedEnemyWeights.clear();
     for (int i = 0; i < RANDOMIZED_ENEMY_SPAWN_TABLE_SIZE; i++) {
-        if (CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemyList.All"), 0)) {
+        if (weighted) {
+            int32_t weight = CLAMP(CVarGetInteger(GetEnemyWeightCVar(i), ENEMY_SPAWN_WEIGHT_DEFAULT), 0,
+                                   ENEMY_SPAWN_WEIGHT_MAX);
+            if (weight > 0) {
+                selectedEnemyList.push_back(randomizedEnemySpawnTable[i]);
+                selectedEnemyWeights.push_back(weight);
+            }
+        } else if (CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemyList.All"), 0) ||
+                   CVarGetInteger(enemyCVarList[i], 1)) {
             selectedEnemyList.push_back(randomizedEnemySpawnTable[i]);
-        } else if (CVarGetInteger(enemyCVarList[i], 1)) {
-            selectedEnemyList.push_back(randomizedEnemySpawnTable[i]);
+            selectedEnemyWeights.push_back(1);
         }
     }
     if (selectedEnemyList.size() == 0) {
         selectedEnemyList.push_back(randomizedEnemySpawnTable[0]);
+        selectedEnemyWeights.push_back(1);
     }
+}
+
+// Raffle draw: every enemy puts its weight in tickets into the drum, and one ticket is pulled
+static EnemyEntry DrawWeightedEnemy(const std::vector<EnemyEntry>& list, const std::vector<int32_t>& weights) {
+    uint32_t total = 0;
+    for (int32_t w : weights) {
+        total += w;
+    }
+    if (total == 0) {
+        return list[Random(0, list.size())];
+    }
+    uint32_t ticket = Random(0, total);
+    for (size_t i = 0; i < list.size(); i++) {
+        if (ticket < (uint32_t)weights[i]) {
+            return list[i];
+        }
+        ticket -= weights[i];
+    }
+    return list.back();
 }
 
 EnemyEntry GetRandomizedEnemyEntry(uint32_t seed, PlayState* play) {
     std::vector<EnemyEntry> filteredEnemyList = {};
+    std::vector<int32_t> filteredEnemyWeights = {};
     if (selectedEnemyList.size() == 0) {
         GetSelectedEnemies();
     }
-    for (EnemyEntry enemy : selectedEnemyList) {
-        if (IsEnemyAllowedToSpawn(play->sceneNum, play->roomCtx.curRoom.num, enemy)) {
-            filteredEnemyList.push_back(enemy);
+    for (size_t i = 0; i < selectedEnemyList.size(); i++) {
+        if (IsEnemyAllowedToSpawn(play->sceneNum, play->roomCtx.curRoom.num, selectedEnemyList[i])) {
+            filteredEnemyList.push_back(selectedEnemyList[i]);
+            filteredEnemyWeights.push_back(selectedEnemyWeights[i]);
         }
     }
     if (filteredEnemyList.size() == 0) {
         filteredEnemyList = selectedEnemyList;
+        filteredEnemyWeights = selectedEnemyWeights;
     }
     if (CVAR_ENEMY_RANDOMIZER_VALUE == ENEMY_RANDOMIZER_RANDOM_SEEDED) {
         uint32_t finalSeed =
             seed + (IS_RANDO ? Rando::Context::GetInstance()->GetSeed() : gSaveContext.ship.stats.fileCreatedAt);
         Random_Init(finalSeed);
-        uint32_t randomNumber = Random(0, filteredEnemyList.size());
-        return filteredEnemyList[randomNumber];
-    } else {
-        uint32_t randomSelectedEnemy = Random(0, filteredEnemyList.size());
-        return filteredEnemyList[randomSelectedEnemy];
     }
+    return DrawWeightedEnemy(filteredEnemyList, filteredEnemyWeights);
 }
 
 bool IsEnemyFoundToRandomize(int16_t sceneNum, int8_t roomNum, int16_t actorId, int16_t params, float posX) {

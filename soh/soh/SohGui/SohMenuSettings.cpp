@@ -491,6 +491,12 @@ void SohMenu::AddMenuSettings() {
                      .Min(1.0f)
                      .Max(5.0f)
                      .DefaultValue(1.8f));
+    AddWidget(path, "Texture Pack Icons##Notifications", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_SETTING("Notifications.PackIcons"))
+        .RaceDisable(false)
+        .Options(CheckboxOptions().Tooltip(
+            "Use icons from your active texture packs in notifications. Icons that no pack replaces keep their "
+            "original look.\n\nRequires \"Enable Mods\" to be on."));
     AddWidget(path, "Test Notification", WIDGET_BUTTON)
         .RaceDisable(false)
         .Callback([](WidgetInfo& info) {

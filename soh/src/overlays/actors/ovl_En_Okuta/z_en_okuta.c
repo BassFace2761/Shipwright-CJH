@@ -360,7 +360,9 @@ void EnOkuta_WaitToShoot(EnOkuta* this, PlayState* play) {
     } else {
         temp_v0_2 = Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 3, 0x71C, 0x38E);
         phi_v1 = ABS(temp_v0_2);
-        if ((phi_v1 < 0x38E) && (this->timer == 0) && (this->actor.yDistToPlayer < 200.0f)) {
+        // Bob in place without shooting while Link is swallowed by a Like-Like
+        if ((phi_v1 < 0x38E) && (this->timer == 0) && (this->actor.yDistToPlayer < 200.0f) &&
+            !GET_PLAYER(play)->swallowed) {
             EnOkuta_SetupShoot(this, play);
         }
     }
@@ -372,7 +374,7 @@ void EnOkuta_Shoot(EnOkuta* this, PlayState* play) {
         if (this->timer != 0) {
             this->timer--;
         }
-        if (this->timer == 0) {
+        if ((this->timer == 0) || GET_PLAYER(play)->swallowed) {
             EnOkuta_SetupWaitToShoot(this);
         } else {
             EnOkuta_SetupShoot(this, play);
@@ -767,9 +769,9 @@ void EnOkuta_Draw(Actor* thisx, PlayState* play) {
         if (CVarGetInteger(CVAR_ENHANCEMENT("NewDrops"), 0) != 0) {
             Gfx_SetupDL_25Opa(play->state.gfxCtx);
             gSPSegment(POLY_OPA_DISP++, 0x08,
-                       Gfx_TwoTexScroll(play->state.gfxCtx, 0, 1 * (play->state.frames * 6),
-                                        1 * (play->state.frames * 6), 32, 32, 1, 1 * (play->state.frames * 6),
-                                        1 * (play->state.frames * 6), 32, 32));
+                       Gfx_TwoTexScrollEx(play->state.gfxCtx, 0, 1 * (play->state.frames * 6),
+                                          1 * (play->state.frames * 6), 32, 32, 1, 1 * (play->state.frames * 6),
+                                          1 * (play->state.frames * 6), 32, 32, 6, 6, 6, 6));
             Matrix_Scale(7.0f, 7.0f, 7.0f, MTXMODE_APPLY);
             Matrix_RotateX(thisx->home.rot.z * (M_PI / 0x8000), MTXMODE_APPLY);
             gSPMatrix(POLY_OPA_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_MODELVIEW | G_MTX_LOAD);

@@ -2764,4 +2764,9 @@ extern "C" {
 GetItemEntry CBridge_GetItemEntryFromRG(int rgId) {
     return Rando::StaticData::RetrieveItem(static_cast<RandomizerGet>(rgId)).GetGIEntry_Copy();
 }
+
+// Vanilla (MOD_NONE) get-item entry, for items the randomizer has no RG for (e.g. GI_TUNIC_KOKIRI, GI_BOOTS_KOKIRI).
+GetItemEntry CBridge_GetItemEntryFromGI(int giId) {
+    return ItemTableManager::Instance->RetrieveItemEntry(MOD_NONE, giId);
+}
 }

@@ -267,7 +267,8 @@ void EnTp_Head_ApproachPlayer(EnTp* this, PlayState* play) {
     Math_SmoothStepToF(&this->actor.speedXZ, 2.5f, 0.1f, 0.2f, 0.0f);
     this->timer--;
 
-    if (this->timer != 0) {
+    // Burrow back home instead of chasing while Link is swallowed by a Like-Like
+    if ((this->timer != 0) && !player->swallowed) {
         Math_SmoothStepToS(&this->actor.world.rot.y, this->actor.yawTowardsPlayer, 1, 750, 0);
         this->actor.shape.rot.y = this->actor.world.rot.y;
     } else {
@@ -413,7 +414,11 @@ void EnTp_Head_TakeOff(EnTp* this, PlayState* play) {
                        0);
 
     if (this->timer == 0) {
-        EnTp_Head_SetupApproachPlayer(this);
+        if (player->swallowed) {
+            EnTp_Head_SetupBurrowReturnHome(this);
+        } else {
+            EnTp_Head_SetupApproachPlayer(this);
+        }
     }
 
     this->actor.shape.rot.y = this->actor.world.rot.y;
@@ -438,7 +443,7 @@ void EnTp_Head_Wait(EnTp* this, PlayState* play) {
 
     this->unk_15C--;
 
-    if (this->actor.xzDistToPlayer < 200.0f) {
+    if ((this->actor.xzDistToPlayer < 200.0f) && !player->swallowed) {
         if (this->collider.base.atFlags & AT_HIT) {
             this->collider.base.atFlags &= ~AT_HIT;
             if (&player->actor == this->collider.base.at) {

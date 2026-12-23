@@ -1304,22 +1304,27 @@ void Environment_DrawSunAndMoon(PlayState* play) {
     f32 y;
     f32 scale;
     f32 temp;
+    // Use float trig for the sun/moon path. Math_SinS/CosS go through a lookup table with 16-unit steps, which is
+    // coarser than the per-frame time increment, so the sun and moon visibly stepped across the sky.
+    f32 sunAngle = (s16)(((void)0, gSaveContext.dayTime) - 0x8000) * (M_PI / 32768.0f);
+    f32 sunSin = sinf(sunAngle);
+    f32 sunCos = cosf(sunAngle);
 
     OPEN_DISPS(play->state.gfxCtx);
 
     if (play->csCtx.state != 0) {
-        Math_SmoothStepToF(&play->envCtx.sunPos.x,
-                           -(Math_SinS(((void)0, gSaveContext.dayTime) - 0x8000) * 120.0f) * 25.0f, 1.0f, 0.8f, 0.8f);
-        Math_SmoothStepToF(&play->envCtx.sunPos.y,
-                           (Math_CosS(((void)0, gSaveContext.dayTime) - 0x8000) * 120.0f) * 25.0f, 1.0f, 0.8f, 0.8f);
+        Math_SmoothStepToF(&play->envCtx.sunPos.x, -(sunSin * 120.0f) * 25.0f, 1.0f, 0.8f, 0.8f);
+        Math_SmoothStepToF(&play->envCtx.sunPos.y, (sunCos * 120.0f) * 25.0f, 1.0f, 0.8f, 0.8f);
         //! @bug This should be z.
-        Math_SmoothStepToF(&play->envCtx.sunPos.y,
-                           (Math_CosS(((void)0, gSaveContext.dayTime) - 0x8000) * 20.0f) * 25.0f, 1.0f, 0.8f, 0.8f);
+        Math_SmoothStepToF(&play->envCtx.sunPos.y, (sunCos * 20.0f) * 25.0f, 1.0f, 0.8f, 0.8f);
     } else {
-        play->envCtx.sunPos.x = -(Math_SinS(((void)0, gSaveContext.dayTime) - 0x8000) * 120.0f) * 25.0f;
-        play->envCtx.sunPos.y = +(Math_CosS(((void)0, gSaveContext.dayTime) - 0x8000) * 120.0f) * 25.0f;
-        play->envCtx.sunPos.z = +(Math_CosS(((void)0, gSaveContext.dayTime) - 0x8000) * 20.0f) * 25.0f;
+        play->envCtx.sunPos.x = -(sunSin * 120.0f) * 25.0f;
+        play->envCtx.sunPos.y = +(sunCos * 120.0f) * 25.0f;
+        play->envCtx.sunPos.z = +(sunCos * 20.0f) * 25.0f;
     }
+
+    // Tag the sun/moon so frame interpolation can tween them between game frames at high frame rates
+    FrameInterpolation_RecordOpenChild("Sun and Moon", 0);
 
     if (gSaveContext.entranceIndex != ENTR_HYRULE_FIELD_PAST_BRIDGE_SPAWN ||
         ((void)0, gSaveContext.sceneSetupIndex) != 5) {
@@ -1403,6 +1408,8 @@ void Environment_DrawSunAndMoon(PlayState* play) {
             gSPDisplayList(POLY_OPA_DISP++, gMoonDL);
         }
     }
+
+    FrameInterpolation_RecordCloseChild();
 
     CLOSE_DISPS(play->state.gfxCtx);
 }
@@ -2427,8 +2434,8 @@ void Environment_DrawSandstorm(PlayState* play, u8 sandstormState) {
     gDPSetPrimColor(POLY_XLU_DISP++, 0, 0x80, primColor.r, primColor.g, primColor.b, play->envCtx.sandstormPrimA);
     gDPSetEnvColor(POLY_XLU_DISP++, envColor.r, envColor.g, envColor.b, play->envCtx.sandstormEnvA);
     gSPSegment(POLY_XLU_DISP++, 0x08,
-               Gfx_TwoTexScroll(play->state.gfxCtx, 0, (u32)sp96 % 0x1000, 0, 0x200, 0x20, 1, (u32)sp94 % 0x1000,
-                                0xFFF - ((u32)sp92 % 0x1000), 0x100, 0x40));
+               Gfx_TwoTexScrollEx(play->state.gfxCtx, 0, (u32)sp96 % 0x1000, 0, 0x200, 0x20, 1, (u32)sp94 % 0x1000,
+                                  0xFFF - ((u32)sp92 % 0x1000), 0x100, 0x40, sp98, 0, sp98 * 1.5f, -sp98));
     gDPSetTextureLUT(POLY_XLU_DISP++, G_TT_NONE);
 
     gSPDisplayList(POLY_XLU_DISP++, gFieldSandstormDL);

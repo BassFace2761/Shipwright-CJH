@@ -156,7 +156,7 @@ void EnShopnuts_Wait(EnShopnuts* this, PlayState* play) {
     if (!hasSlowPlaybackSpeed && (this->actor.xzDistToPlayer < 120.0f)) {
         EnShopnuts_SetupBurrow(this);
     } else if (SkelAnime_Update(&this->skelAnime)) {
-        if (this->actor.xzDistToPlayer < 120.0f) {
+        if ((this->actor.xzDistToPlayer < 120.0f) || GET_PLAYER(play)->swallowed) {
             EnShopnuts_SetupBurrow(this);
         } else if ((this->animFlagAndTimer == 0) && (this->actor.xzDistToPlayer > 320.0f)) {
             EnShopnuts_SetupLookAround(this);
@@ -164,7 +164,8 @@ void EnShopnuts_Wait(EnShopnuts* this, PlayState* play) {
             EnShopnuts_SetupStand(this);
         }
     }
-    if (hasSlowPlaybackSpeed &&
+    // Stay down while Link is swallowed by a Like-Like
+    if (hasSlowPlaybackSpeed && !GET_PLAYER(play)->swallowed &&
         ((this->actor.xzDistToPlayer > 160.0f) && (fabsf(this->actor.yDistToPlayer) < 120.0f)) &&
         ((this->animFlagAndTimer == 0) || (this->actor.xzDistToPlayer < 480.0f))) {
         this->skelAnime.playSpeed = 1.0f;
@@ -189,7 +190,7 @@ void EnShopnuts_Stand(EnShopnuts* this, PlayState* play) {
     if (!(this->animFlagAndTimer & 0x1000)) {
         Math_ApproachS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 2, 0xE38);
     }
-    if ((this->actor.xzDistToPlayer < 120.0f) || (this->animFlagAndTimer == 0x1000)) {
+    if ((this->actor.xzDistToPlayer < 120.0f) || (this->animFlagAndTimer == 0x1000) || GET_PLAYER(play)->swallowed) {
         EnShopnuts_SetupBurrow(this);
     } else if (this->animFlagAndTimer == 0) {
         EnShopnuts_SetupThrowNut(this);

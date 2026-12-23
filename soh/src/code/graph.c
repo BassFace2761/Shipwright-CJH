@@ -10,6 +10,8 @@
 #include "soh/OTRGlobals.h"
 #include "libultraship/bridge.h"
 
+#include "libultraship/log/luslog.h"
+
 #define GFXPOOL_HEAD_MAGIC 0x1234
 #define GFXPOOL_TAIL_MAGIC 0x5678
 
@@ -272,6 +274,26 @@ void Graph_TaskSet00(GraphicsContext* gfxCtx) {
     Sched_SendEntryMsg(&gSchedContext);
 }
 
+// SoH [CJH] Display list arena headroom diagnostics.
+// Logs (INFO) each time an arena's free space reaches a new low (in steps of at least 1% of its size),
+// and (WARN) every frame an arena overflows, which makes Graph_Update drop that frame.
+static s64 sGraphArenaLowestFree[3] = { -1, -1, -1 };
+
+static void Graph_CheckArenaHeadroom(s32 index, const char* name, TwoHeadGfxArena* thga) {
+    s64 freeBytes = (s64)((uintptr_t)thga->d) - (s64)((uintptr_t)thga->p);
+    s64 step = (s64)thga->size / 100;
+
+    if (freeBytes < 0) {
+        lusprintf(__FILE__, __LINE__, LUSLOG_LEVEL_WARN, "%s arena overflowed by %lld bytes (size %u). Frame dropped.",
+                  name, (long long)-freeBytes, (unsigned)thga->size);
+    } else if (sGraphArenaLowestFree[index] < 0 || freeBytes + step < sGraphArenaLowestFree[index]) {
+        sGraphArenaLowestFree[index] = freeBytes;
+        lusprintf(__FILE__, __LINE__, LUSLOG_LEVEL_INFO, "%s arena new low: %lld of %u bytes free (%.1f%% used)", name,
+                  (long long)freeBytes, (unsigned)thga->size,
+                  100.0 * (double)((s64)thga->size - freeBytes) / (double)thga->size);
+    }
+}
+
 void Graph_Update(GraphicsContext* gfxCtx, GameState* gameState) {
     u32 problem;
 
@@ -363,6 +385,10 @@ void Graph_Update(GraphicsContext* gfxCtx, GameState* gameState) {
             Fault_AddHungupAndCrash(__FILE__, __LINE__);
         }
     }
+
+    Graph_CheckArenaHeadroom(0, "POLY_OPA", &gfxCtx->polyOpa);
+    Graph_CheckArenaHeadroom(1, "POLY_XLU", &gfxCtx->polyXlu);
+    Graph_CheckArenaHeadroom(2, "OVERLAY", &gfxCtx->overlay);
 
     if (THGA_IsCrash(&gfxCtx->polyOpa)) {
         problem = true;

@@ -100,6 +100,10 @@ void EnBoom_Init(Actor* thisx, PlayState* play) {
     this->targetCount = 0; // Will be overwritten by the player in a millisecond
     this->currentTargetIndex = 0;
     this->grabCount = 0;
+    this->launched = false; // EnBoom_Fly sets the launch heading on its first frame
+    this->justHit = false;
+    this->freeFlyOut = false;
+    this->thirdPerson = false; // set by the player after spawning, for Z-target throws
 
     Player* player = GET_PLAYER(play);
     s16 pYaw = player->actor.shape.rot.y;
@@ -127,158 +131,310 @@ void EnBoom_Caught(EnBoom* this, PlayState* play) {
     }
 }
 
+/*
+ * Flight and target tracking, ported from Wind Waker's boomerang (zeldaret/tww, d_a_boomerang.cpp,
+ * daBoomerang_c::procWait / procMove / setAimPos). What carries over:
+ *  - Locked targets are visited in lock order. A target that dies or despawns is skipped. Hitting a locked
+ *    target that isn't the current one just crosses it off.
+ *  - The first leg of a throw with targets keeps the vanilla OoT arc (EnBoom_SteerVanilla): it leaves on the
+ *    player's spawn heading (Z-target throws go out 14000 to the left) and eases in on the target. Several spots in
+ *    the game expect that arc. A throw with no targets goes straight out to the end of the throw line (getFlyMax).
+ *  - Yaw turns are rate limited: BOOM_MIN_TURN a frame when far away, rising sharply inside about 9 frames of travel.
+ *    A Z-target throw (third person) homes in at up to 0x4000 a frame instead. Pitch points straight at the
+ *    destination every frame.
+ *  - On a hit it passes straight through the target, then swerves off the line to the next destination
+ *    (the next target, or Link) and curves in, which is what gives Wind Waker's figure-eight paths.
+ *  - It comes back after the last target, at the end of a free throw, or on a wall, shield or quick recall.
+ * TWW's 60-unit speed and 2500-unit fly range become this boomerang's speed and the aim scanner's 800-unit range.
+ * The turn rate is written in terms of distance / speed, so the curves keep the same shape at the new scale.
+ */
+
+#define BOOM_FLY_MAX 800.0f    // TWW getFlyMax(); matches the 800-unit aim line in Player_UpdateBoomerangTargets
+
+// Arc tuning. TWW uses 0x3000 for both angles and a 0x400 minimum turn, which bulges about 120 units off the
+// straight line at this scale. These values keep the same shape at roughly a quarter of the width.
+#define BOOM_FREE_LAUNCH_ANGLE 0      // free throw: how far off the aim line it launches (TWW 0x3000, OoT 0)
+#define BOOM_SWERVE_ANGLE 0x1800      // after a hit: how far off the line to the next target it swerves (TWW 0x3000)
+#define BOOM_MIN_TURN 0x600           // turn limit when far from the destination (TWW 0x400)
+
+// Where the boomerang aims on an actor. Matches the aim scanner and the target arrows.
+static void EnBoom_GetActorAimPos(Actor* actor, Vec3f* pos) {
+    if (actor->id == ACTOR_EN_ITEM00 || actor->id == ACTOR_EN_KUSA || actor->id == ACTOR_OBJ_TSUBO) {
+        *pos = actor->world.pos;
+        pos->y += 5.0f;
+    } else {
+        *pos = actor->focus.pos;
+    }
+}
+
+static s32 EnBoom_IsGrabbed(EnBoom* this, Actor* actor) {
+    for (s32 i = 0; i < this->grabCount; i++) {
+        if (this->grabbedActors[i] == actor) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// setAimPos: the current target, skipping any that are gone.
+static Actor* EnBoom_GetCurrentTarget(EnBoom* this) {
+    while (this->currentTargetIndex < this->targetCount) {
+        Actor* target = this->targetActors[this->currentTargetIndex];
+
+        if ((target != NULL) && (target->update != NULL)) {
+            return target;
+        }
+        this->currentTargetIndex++;
+    }
+    return NULL;
+}
+
+// The yaw turn limit from procMove.
+static s32 EnBoom_GetMaxTurn(EnBoom* this, f32 dist) {
+    f32 a;
+
+    if (this->thirdPerson) {
+        return 0x4000;
+    }
+
+    a = 20.0f - (dist * 2.0f / this->speed);
+    if (a < 0.0f) {
+        a = 0.0f;
+    } else if (a > 18.0f) {
+        a = 20.0f + 40.0f * (a - 18.0f);
+    }
+    return (s32)(a * 0x100) + BOOM_MIN_TURN;
+}
+
+#define BOOM_VANILLA_SPEED 12.0f
+
+/**
+ * Vanilla OoT EnBoom_Fly steering: step yaw and pitch a fraction of the way to the target each frame, 12% when far
+ * and more inside 200 units. Vanilla flies at 12 units a frame, so the fraction is scaled to this boomerang's speed
+ * to trace the same arc on the ground. Returns false once the target is more than 90 degrees off the heading
+ * (vanilla drops the target there; here that means we've passed it).
+ */
+static s32 EnBoom_SteerVanilla(EnBoom* this, Vec3f* targetPos) {
+    s16 yawTarget = Actor_WorldYawTowardPoint(&this->actor, targetPos);
+    s16 yawDiff = this->actor.world.rot.y - yawTarget;
+    s16 pitchTarget = Actor_WorldPitchTowardPoint(&this->actor, targetPos);
+    s16 pitchDiff = this->actor.world.rot.x - pitchTarget;
+    f32 distXYZScale = (200.0f - Math_Vec3f_DistXYZ(&this->actor.world.pos, targetPos)) * 0.005f;
+
+    if (ABS(yawDiff) > 0x4000) {
+        return false;
+    }
+
+    distXYZScale = CLAMP(distXYZScale, 0.12f, 1.0f);
+    distXYZScale = 1.0f - powf(1.0f - distXYZScale, this->speed / BOOM_VANILLA_SPEED);
+
+    Math_ScaledStepToS(&this->actor.world.rot.y, yawTarget, (s16)(ABS(yawDiff) * distXYZScale));
+    Math_ScaledStepToS(&this->actor.world.rot.x, pitchTarget, (s16)(ABS(pitchDiff) * distXYZScale));
+    return true;
+}
+
+static void EnBoom_StartReturn(EnBoom* this, Player* player) {
+    this->justHit = true;
+    this->firstLeg = false;
+    this->moveTo = &player->actor;
+    this->currentTargetIndex = this->targetCount;
+    this->freeFlyOut = false;
+    this->returnTimer = 0;
+}
+
+// procWait's throw branch, run on the first frame of flight (the player fills in the targets after spawning us).
+static void EnBoom_Launch(EnBoom* this) {
+    Actor* target = EnBoom_GetCurrentTarget(this);
+    Vec3f aimPos;
+
+    this->launched = true;
+    this->justHit = false;
+
+    if (target != NULL) {
+        // Keep the spawn heading and pitch: the vanilla steering arcs in from there.
+        this->freeFlyOut = false;
+        this->firstLeg = true;
+        return;
+    } else {
+        // No targets: fly to the end of the throw line, which starts out on the spawn heading.
+        f32 cosPitch = Math_CosS(this->actor.world.rot.x);
+
+        this->freeFlyPos.x = this->actor.world.pos.x + Math_SinS(this->actor.world.rot.y) * cosPitch * BOOM_FLY_MAX;
+        this->freeFlyPos.y = this->actor.world.pos.y - Math_SinS(this->actor.world.rot.x) * BOOM_FLY_MAX;
+        this->freeFlyPos.z = this->actor.world.pos.z + Math_CosS(this->actor.world.rot.y) * cosPitch * BOOM_FLY_MAX;
+        aimPos = this->freeFlyPos;
+
+        this->targetCount = 0;
+        this->currentTargetIndex = 0;
+        this->actor.world.rot.y = Actor_WorldYawTowardPoint(&this->actor, &aimPos) + BOOM_FREE_LAUNCH_ANGLE;
+        this->freeFlyOut = !this->thirdPerson;
+    }
+
+    this->actor.world.rot.x = Actor_WorldPitchTowardPoint(&this->actor, &aimPos);
+}
+
 void EnBoom_Fly(EnBoom* this, PlayState* play) {
-    Actor* target;
     Player* player = GET_PLAYER(play);
-    s32 collided;
-    s16 yawTarget;
-    s16 yawDiff;
-    s16 pitchTarget;
-    s16 pitchDiff;
-    f32 distXYZScale;
-    f32 distFromLink;
-    DynaPolyActor* hitActor;
+    Actor* target;
+    Actor* currentTarget = NULL;
+    DynaPolyActor* hitDyna;
     s32 hitDynaID;
+    s32 hitWall;
     Vec3f hitPoint;
     Vec3f targetPos;
-    Actor* currentTarget = NULL;
+    s16 yawToTarget;
+    s16 angleOff;
+    s32 maxTurn;
+    f32 dist;
+    s32 passed = false;
 
-    // --- 1. DETERMINE CURRENT DESTINATION & STATE ---
-    while (this->currentTargetIndex < this->targetCount) {
-        currentTarget = this->targetActors[this->currentTargetIndex];
+    if (!this->launched) {
+        EnBoom_Launch(this);
+    }
 
-        if (currentTarget == NULL || currentTarget->update == NULL) {
-            this->currentTargetIndex++;
-        } else {
-            if (currentTarget->id == ACTOR_EN_ITEM00 || currentTarget->id == ACTOR_EN_KUSA ||
-                currentTarget->id == ACTOR_OBJ_TSUBO) {
-                targetPos = currentTarget->world.pos;
-                targetPos.y += 5.0f;
+    // --- 1. COLLIDER RESULTS FROM LAST FRAME ---
+    if (this->collider.base.atFlags & AT_HIT) {
+        Actor* hitActor = this->collider.base.at;
+
+        // Pick up items and skulltula tokens on contact, targeted or not.
+        if ((hitActor != NULL) && ((hitActor->id == ACTOR_EN_ITEM00) || (hitActor->id == ACTOR_EN_SI)) &&
+            (this->grabCount < ARRAY_COUNT(this->grabbedActors)) && !EnBoom_IsGrabbed(this, hitActor)) {
+            this->grabbedActors[this->grabCount++] = hitActor;
+            if (hitActor->id == ACTOR_EN_SI) {
+                hitActor->flags |= ACTOR_FLAG_HOOKSHOT_ATTACHED;
+            }
+        }
+
+        if (this->moveTo == NULL) {
+            if (this->collider.base.atFlags & AT_BOUNCED) {
+                // Hit something hard (TWW: ChkAtShieldHit): come back.
+                EnBoom_StartReturn(this, player);
             } else {
-                targetPos = currentTarget->focus.pos;
-            }
-
-            f32 failsafeDist = (currentTarget->id == ACTOR_EN_ITEM00) ? 20.0f : 5.0f;
-
-            // --- NEW: GRAB ARRAY CHECK ---
-            // Check if our current target has already been sucked into our bag!
-            u8 justGrabbedTarget = 0;
-            for (int g = 0; g < this->grabCount; g++) {
-                if (this->grabbedActors[g] == currentTarget) {
-                    justGrabbedTarget = 1;
-                    break;
-                }
-            }
-
-            if (justGrabbedTarget || Math_Vec3f_DistXYZ(&this->actor.world.pos, &targetPos) <= failsafeDist) {
-                this->currentTargetIndex++;
-
-                if (this->currentTargetIndex >= this->targetCount) {
-                    this->returnTimer = 0;
-                } else {
-                    Actor* nextTarget = this->targetActors[this->currentTargetIndex];
-                    if (nextTarget != NULL && nextTarget->update != NULL) {
-                        f32 distToNext = Math_Vec3f_DistXYZ(&this->actor.world.pos, &nextTarget->focus.pos);
-                        this->returnTimer = (u8)(distToNext / this->speed) + 15;
-                    } else {
-                        this->returnTimer = 30;
+                // rockLineCallback: cross the hit actor off the list. If it was the current target, move on.
+                for (s32 i = this->currentTargetIndex; i < this->targetCount; i++) {
+                    if (this->targetActors[i] == hitActor) {
+                        this->targetActors[i] = NULL;
+                        if (i == this->currentTargetIndex) {
+                            this->justHit = true;
+                            this->firstLeg = false;
+                            this->freeFlyOut = false;
+                            this->currentTargetIndex++;
+                        }
                     }
                 }
-            } else {
-                break;
             }
         }
     }
+    this->collider.base.atFlags &= ~(AT_HIT | AT_BOUNCED);
 
-    if (this->moveTo == NULL) {
-        DECR(this->returnTimer);
-    }
-
-    if (this->returnTimer == 0 || player->boomerangQuickRecall ||
-        (this->targetCount > 0 && this->currentTargetIndex >= this->targetCount)) {
-        this->moveTo = &player->actor;
-        this->returnTimer = 0;
-    }
-
-    // --- 2. STEER TOWARD DESTINATION ---
-    if (this->moveTo != NULL || (this->currentTargetIndex < this->targetCount && currentTarget != NULL)) {
-
-        if (this->moveTo != NULL) {
-            targetPos = this->moveTo->focus.pos;
+    // --- 2. DESTINATION (setAimPos) ---
+    if (this->moveTo != NULL) {
+        targetPos = this->moveTo->focus.pos;
+    } else {
+        currentTarget = EnBoom_GetCurrentTarget(this);
+        if (currentTarget != NULL) {
+            EnBoom_GetActorAimPos(currentTarget, &targetPos);
         } else {
-            if (currentTarget->id == ACTOR_EN_ITEM00 || currentTarget->id == ACTOR_EN_KUSA ||
-                currentTarget->id == ACTOR_OBJ_TSUBO) {
-                targetPos = currentTarget->world.pos;
-                targetPos.y += 5.0f;
-            } else {
-                targetPos = currentTarget->focus.pos;
+            targetPos = this->freeFlyPos;
+        }
+    }
+
+    dist = Math_Vec3f_DistXYZ(&this->actor.world.pos, &targetPos);
+    yawToTarget = Actor_WorldYawTowardPoint(&this->actor, &targetPos);
+
+    // Last frame we went through a target: swerve off the line to the new destination, on the side we're already
+    // heading, so the boomerang curves in to it.
+    if (this->justHit) {
+        this->justHit = false;
+        if (BINANG_SUB(yawToTarget, this->actor.world.rot.y) > 0) {
+            this->actor.world.rot.y = yawToTarget - BOOM_SWERVE_ANGLE;
+        } else {
+            this->actor.world.rot.y = yawToTarget + BOOM_SWERVE_ANGLE;
+        }
+    }
+    angleOff = BINANG_SUB(yawToTarget, this->actor.world.rot.y);
+
+    // --- 3. HIT / RETURN CHECKS ---
+    if (this->moveTo == NULL) {
+        if (currentTarget != NULL) {
+            if ((dist < this->speed) || EnBoom_IsGrabbed(this, currentTarget)) {
+                this->justHit = true;
+                this->firstLeg = false;
+                this->freeFlyOut = false;
+                this->targetActors[this->currentTargetIndex] = NULL;
+                this->currentTargetIndex++;
+            } else if (this->firstLeg && (ABS(angleOff) > 0x4000)) {
+                // The vanilla arc went past the first target without touching it (vanilla drops the target here).
+                // Move on to the next destination from the current heading.
+                passed = true;
+                this->firstLeg = false;
+                this->targetActors[this->currentTargetIndex] = NULL;
+                this->currentTargetIndex++;
             }
+        } else if (this->freeFlyOut && (dist < this->speed)) {
+            // Reached the end of a free throw.
+            this->justHit = true;
+            this->freeFlyOut = false;
         }
 
-        yawTarget = Actor_WorldYawTowardPoint(&this->actor, &targetPos);
-        yawDiff = this->actor.world.rot.y - yawTarget;
-
-        pitchTarget = Actor_WorldPitchTowardPoint(&this->actor, &targetPos);
-        pitchDiff = this->actor.world.rot.x - pitchTarget;
-
-        distXYZScale = (200.0f - Math_Vec3f_DistXYZ(&this->actor.world.pos, &targetPos)) * 0.005f;
-        if (distXYZScale < 0.12f) {
-            distXYZScale = 0.12f;
+        if (player->boomerangQuickRecall ||
+            (!this->freeFlyOut && (EnBoom_GetCurrentTarget(this) == NULL))) {
+            EnBoom_StartReturn(this, player);
         }
 
-        s32 turnStepYaw = (s32)(ABS(yawDiff) * distXYZScale * 1.15f);
-        s32 turnStepPitch = (s32)(ABS(pitchDiff) * distXYZScale * 1.15f);
+        if (passed) {
+            this->justHit = false; // nothing to go through: don't snap back toward the target we passed
+        }
+    }
 
-        Math_ScaledStepToS(&this->actor.world.rot.y, yawTarget, (s16)CLAMP(turnStepYaw, 0, 32767));
-        Math_ScaledStepToS(&this->actor.world.rot.x, pitchTarget, (s16)CLAMP(turnStepPitch, 0, 32767));
+    // --- 4. STEER ---
+    if (this->justHit) {
+        // Go straight through what we just hit (or turn straight back on a recall).
+        this->actor.world.rot.y = yawToTarget;
+        this->actor.world.rot.x = Actor_WorldPitchTowardPoint(&this->actor, &targetPos);
+    } else if (this->firstLeg && (this->moveTo == NULL) && (currentTarget != NULL)) {
+        // Initial throw: the vanilla OoT arc.
+        EnBoom_SteerVanilla(this, &targetPos);
+    } else {
+        maxTurn = EnBoom_GetMaxTurn(this, dist);
+        this->actor.world.rot.y += CLAMP((s32)angleOff, -maxTurn, maxTurn);
+        this->actor.world.rot.x = Actor_WorldPitchTowardPoint(&this->actor, &targetPos);
     }
 
     Actor_SetProjectileSpeed(&this->actor, this->speed);
     Actor_MoveXZGravity(&this->actor);
     func_8002F974(&this->actor, NA_SE_IT_BOOMERANG_FLY - SFX_FLAG);
 
-    // --- 3. GRAB AND COLLISION LOGIC ---
-    collided = !!(this->collider.base.atFlags & AT_HIT);
-    if (collided) {
-        Actor* hitActor = this->collider.base.at;
-        if ((hitActor->id == ACTOR_EN_ITEM00) || (hitActor->id == ACTOR_EN_SI)) {
+    // --- 5. WALLS (checkBgHit), outbound only ---
+    if (this->moveTo == NULL) {
+        hitWall = BgCheck_EntityLineTest1(&play->colCtx, &this->actor.prevPos, &this->actor.world.pos, &hitPoint,
+                                          &this->actor.wallPoly, true, true, true, true, &hitDynaID);
 
-            // --- NEW: ARRAY GRABBING ---
-            // If we have room in the bag, check if we've already grabbed this exact item
-            if (this->grabCount < 5) {
-                u8 alreadyGrabbed = 0;
-                for (int i = 0; i < this->grabCount; i++) {
-                    if (this->grabbedActors[i] == hitActor) {
-                        alreadyGrabbed = 1;
-                        break;
-                    }
-                }
-
-                // If it's a new item, add it to the bag!
-                if (!alreadyGrabbed) {
-                    this->grabbedActors[this->grabCount] = hitActor;
-                    this->grabCount++;
-
-                    if (hitActor->id == ACTOR_EN_SI) {
-                        hitActor->flags |= ACTOR_FLAG_HOOKSHOT_ATTACHED;
-                    }
-                }
+        if (hitWall) {
+            if (func_8002F9EC(play, &this->actor, this->actor.wallPoly, hitDynaID, &hitPoint) != 0 ||
+                (hitDynaID != BGCHECK_SCENE && ((hitDyna = DynaPoly_GetActor(&play->colCtx, hitDynaID)) != NULL) &&
+                 hitDyna->actor.id == ACTOR_BG_BDAN_OBJECTS && hitDyna->actor.params == 0)) {
+                hitWall = false;
+            } else {
+                CollisionCheck_SpawnShieldParticlesMetal(play, &hitPoint);
             }
-            // ---------------------------
+        }
+
+        if (hitWall) {
+            // Bounce straight back and head home without the swerve.
+            this->actor.world.rot.x = -this->actor.world.rot.x;
+            this->actor.world.rot.y += 0x8000;
+            EnBoom_StartReturn(this, player);
+            this->justHit = false;
         }
     }
 
-    // --- 4. RETURN AND CATCH LOGIC ---
+    // --- 6. CATCH ---
     if (this->moveTo != NULL) {
-        distFromLink = Math_Vec3f_DistXYZ(&this->actor.world.pos, &player->actor.focus.pos);
-
-        this->currentTargetIndex = this->targetCount;
-
-        if (distFromLink <= this->speed || player->boomerangQuickRecall) {
-
-            // --- NEW: REWARD LINK ---
-            // Loop through our entire grab bag and hand every item to Link simultaneously!
-            for (int i = 0; i < this->grabCount; i++) {
+        if ((Math_Vec3f_DistXYZ(&this->actor.world.pos, &player->actor.focus.pos) < this->speed * 2.0f) ||
+            player->boomerangQuickRecall) {
+            // Hand everything in the grab bag to Link.
+            for (s32 i = 0; i < this->grabCount; i++) {
                 target = this->grabbedActors[i];
                 if (target != NULL && target->update != NULL) {
                     Math_Vec3f_Copy(&target->world.pos, &player->actor.world.pos);
@@ -291,82 +447,20 @@ void EnBoom_Fly(EnBoom* this, PlayState* play) {
                     }
                 }
             }
-            // ------------------------
 
             player->stateFlags1 &= ~PLAYER_STATE1_BOOMERANG_THROWN;
             player->boomerangQuickRecall = false;
             this->actor.draw = NULL;
             this->returnTimer = 8;
             EnBoom_SetupAction(this, EnBoom_Caught);
-        }
-    } else {
-        s32 atHit = !!(this->collider.base.atFlags & AT_HIT);
-        s32 bouncedOffHard = !!(this->collider.base.atFlags & AT_BOUNCED);
-        s32 hitWall = 0;
-
-        if (atHit) {
-            if (bouncedOffHard) {
-                hitWall = true;
-            } else {
-                Actor* hitActor = this->collider.base.at;
-
-                for (int i = this->currentTargetIndex; i < this->targetCount; i++) {
-                    if (this->targetActors[i] == hitActor) {
-
-                        if (i == this->currentTargetIndex) {
-                            this->currentTargetIndex++;
-
-                            if (this->currentTargetIndex >= this->targetCount) {
-                                this->returnTimer = 0;
-                            } else {
-                                Actor* nextTarget = this->targetActors[this->currentTargetIndex];
-                                if (nextTarget != NULL && nextTarget->update != NULL) {
-                                    f32 distToNext = Math_Vec3f_DistXYZ(&this->actor.world.pos, &nextTarget->focus.pos);
-                                    this->returnTimer = (u8)(distToNext / this->speed) + 15;
-                                } else {
-                                    this->returnTimer = 30;
-                                }
-                            }
-                        } else {
-                            this->targetActors[i] = NULL;
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-
-        if (!hitWall && !atHit) {
-            hitWall = BgCheck_EntityLineTest1(&play->colCtx, &this->actor.prevPos, &this->actor.world.pos, &hitPoint,
-                                              &this->actor.wallPoly, true, true, true, true, &hitDynaID);
-
-            if (hitWall) {
-                if (func_8002F9EC(play, &this->actor, this->actor.wallPoly, hitDynaID, &hitPoint) != 0 ||
-                    (hitDynaID != BGCHECK_SCENE && ((hitActor = DynaPoly_GetActor(&play->colCtx, hitDynaID)) != NULL) &&
-                     hitActor->actor.id == ACTOR_BG_BDAN_OBJECTS && hitActor->actor.params == 0)) {
-                    hitWall = false;
-                } else {
-                    CollisionCheck_SpawnShieldParticlesMetal(play, &hitPoint);
-                }
-            }
-        }
-
-        if (hitWall) {
-            this->actor.world.rot.x = -this->actor.world.rot.x;
-            this->actor.world.rot.y += 0x8000;
-            this->currentTargetIndex = this->targetCount;
-            this->moveTo = &player->actor;
-            this->returnTimer = 0;
+            return;
         }
     }
 
-    // --- NEW: MULTI-DRAG ---
-    // Update the physical position of EVERY item in the bag so they all trail
-    // behind the boomerang as it flies back to Link!
-    for (int i = 0; i < this->grabCount; i++) {
+    // --- 7. DRAG THE GRAB BAG ALONG ---
+    for (s32 i = 0; i < this->grabCount; i++) {
         target = this->grabbedActors[i];
         if (target != NULL) {
-            // Drop it if the engine suddenly despawns it
             if (target->update == NULL) {
                 this->grabbedActors[i] = NULL;
             } else {

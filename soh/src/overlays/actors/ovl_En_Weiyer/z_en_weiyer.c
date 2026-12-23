@@ -292,8 +292,9 @@ void func_80B328E8(EnWeiyer* this, PlayState* play) {
                 Rand_ZeroOne() * (this->actor.home.pos.y - this->actor.floorHeight) + this->actor.floorHeight;
         }
 
+        // Keep patrolling instead of giving chase while Link is swallowed by a Like-Like
         if ((this->actor.xzDistToPlayer < 400.0f) && (fabsf(this->actor.yDistToPlayer) < 250.0f) &&
-            (player->actor.world.pos.y < (this->actor.home.pos.y + 20.0f))) {
+            (player->actor.world.pos.y < (this->actor.home.pos.y + 20.0f)) && !player->swallowed) {
             func_80B32508(this);
         }
     }
@@ -368,7 +369,7 @@ void func_80B32E34(EnWeiyer* this, PlayState* play) {
     }
 
     if ((this->unk_194 == 0) || ((this->actor.home.pos.y + 20.0f) <= player->actor.world.pos.y) ||
-        (this->collider.base.atFlags & AT_HIT)) {
+        (this->collider.base.atFlags & AT_HIT) || player->swallowed) {
         func_80B32538(this);
     } else {
         if (Actor_IsFacingPlayer(&this->actor, 0x2800)) {
@@ -522,7 +523,7 @@ void func_80B3349C(EnWeiyer* this, PlayState* play) {
 
     SkelAnime_Update(&this->skelAnime);
 
-    phi_a0 = ((this->actor.home.pos.y + 20.0f) <= player->actor.world.pos.y);
+    phi_a0 = ((this->actor.home.pos.y + 20.0f) <= player->actor.world.pos.y) || player->swallowed;
 
     if (this->unk_194 == -1) {
         if (phi_a0 || (this->collider.base.atFlags & AT_HIT)) {

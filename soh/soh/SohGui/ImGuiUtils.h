@@ -19,6 +19,13 @@ extern "C" {
 const char* GetTextureForItemId(uint32_t itemId);
 void RegisterImGuiItemIcons();
 
+// Loads an ImGui texture and remembers its source, so that GetIconTexture can find texture pack versions of it
+void RegisterIconTexture(const std::string& name, const std::string& path, const ImVec4& tint);
+
+// Returns the icon registered as `name`. If usePackIcons is set and mods are enabled, returns the version from the
+// active texture packs when there is one. drawSize is the height in pixels that the icon will be drawn at.
+ImTextureID GetIconTexture(const std::string& name, bool usePackIcons, float drawSize);
+
 typedef struct {
     uint32_t id;
     std::string name;

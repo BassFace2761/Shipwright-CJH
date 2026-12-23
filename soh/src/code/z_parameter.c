@@ -175,6 +175,11 @@ static s16 sExtraItemBases[] = {
 static s16 sEnvHazard = PLAYER_ENV_HAZARD_NONE;
 static s16 sEnvHazardActive = false;
 
+// SOH [Enhancement] Remake Environmental Damage
+#define REMAKE_ENV_DAMAGE_INTERVAL 40 // updates between ticks: 2 seconds, on the same 20 per second as the timers
+#define REMAKE_ENV_DAMAGE_AMOUNT 4    // a quarter heart
+static s16 sRemakeEnvDamageTimer = 0;
+
 static Gfx sSetupDL_80125A60[] = {
     gsDPPipeSync(),
     gsSPClearGeometryMode(G_ZBUFFER | G_SHADE | G_CULL_BOTH | G_FOG | G_LIGHTING | G_TEXTURE_GEN |
@@ -951,7 +956,9 @@ void func_80083108(PlayState* play) {
                     gSaveContext.buttonStatus[3] = gSaveContext.buttonStatus[5] = gSaveContext.buttonStatus[6] =
                         gSaveContext.buttonStatus[7] = gSaveContext.buttonStatus[8] = BTN_DISABLED;
             } else if ((Player_GetEnvironmentalHazard(play) >= 2) && (Player_GetEnvironmentalHazard(play) < 5)) {
-                if (Player_GetEnvironmentalHazard(play) == 2) {
+                // Enhanced Iron Boots: keep the B button (sword) usable while walking underwater.
+                if ((Player_GetEnvironmentalHazard(play) == 2) &&
+                    CVarGetInteger(CVAR_ENHANCEMENT("SuperIronBoots"), 0)) {
                     if (gSaveContext.buttonStatus[0] == BTN_DISABLED) {
                         sp28 = 1;
                     }
@@ -977,7 +984,7 @@ void func_80083108(PlayState* play) {
                         if ((gSaveContext.equips.buttonItems[i] != ITEM_HOOKSHOT) &&
                             (gSaveContext.equips.buttonItems[i] != ITEM_LONGSHOT) &&
                             (gSaveContext.equips.buttonItems[i] != ITEM_HAMMER ||
-                             Player_GetStrength() != PLAYER_STR_GOLD_G)) {
+                             !Player_HasEnhancedGoldGauntlets())) {
                             if (gSaveContext.buttonStatus[BUTTON_STATUS_INDEX(i)] == BTN_ENABLED) {
                                 sp28 = 1;
                             }
@@ -2000,6 +2007,13 @@ u8 Item_Give(PlayState* play, u8 item) {
         return Return_Item(item, MOD_NONE, ITEM_NONE);
     } else if ((item >= ITEM_TUNIC_KOKIRI) && (item <= ITEM_TUNIC_ZORA)) {
         gSaveContext.inventory.equipment |= OWNED_EQUIP_FLAG(EQUIP_TYPE_TUNIC, item - ITEM_TUNIC_KOKIRI);
+        // If Link has no tunic on (e.g. a Like-Like stole it), put the reclaimed one straight back on.
+        if (CUR_EQUIP_VALUE(EQUIP_TYPE_TUNIC) == EQUIP_VALUE_TUNIC_NONE) {
+            Inventory_ChangeEquipment(EQUIP_TYPE_TUNIC, item - ITEM_TUNIC_KOKIRI + EQUIP_VALUE_TUNIC_KOKIRI);
+            if (play != NULL) {
+                Player_SetEquipmentData(play, GET_PLAYER(play));
+            }
+        }
         return Return_Item(item, MOD_NONE, ITEM_NONE);
     } else if ((item >= ITEM_BOOTS_KOKIRI) && (item <= ITEM_BOOTS_HOVER)) {
         gSaveContext.inventory.equipment |= OWNED_EQUIP_FLAG(EQUIP_TYPE_BOOTS, item - ITEM_BOOTS_KOKIRI);
@@ -3442,6 +3456,70 @@ void Interface_DrawLineupTick(PlayState* play) {
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
+// #region SOH [Enhancement] Interpolated magic meter
+// The magic fill rect is drawn once per game frame, so at high frame rates the bar used to step at 20 fps while it
+// filled or drained. Here each interpolated frame gets its own copy of the rect with the width eased from last game
+// frame's value to this one's, picked at render time through an interpolated segment (G_MW_SEGMENT_INTERP).
+#define MAGIC_METER_INTERP_SEGMENT 0x0C
+
+static Gfx* Interface_DrawMagicFillRect(Gfx* gfx, PlayState* play, s16 x, s16 y, f32 prevWidth, f32 width) {
+    s32 frames = (s32)Ship_GetInterpolationFrameCount();
+    Gfx* variants;
+    s32 i;
+
+    if ((frames <= 1) || (prevWidth < 0.0f) || (prevWidth == width)) {
+        gSPWideTextureRectangle(gfx++, x << 2, (y + 3) << 2, (x << 2) + (s32)(width * 4.0f), (y + 10) << 2,
+                                G_TX_RENDERTILE, 0, 0, 1 << 10, 1 << 10);
+        return gfx;
+    }
+
+    variants = Graph_Alloc(play->state.gfxCtx, frames * 4 * sizeof(Gfx));
+    for (i = 0; i < frames; i++) {
+        Gfx* g = &variants[i * 4];
+        // Interpolated frame i is shown at step (i + 1) / frames from the previous game frame
+        f32 w = prevWidth + ((width - prevWidth) * (f32)(i + 1) / (f32)frames);
+
+        gSPWideTextureRectangle(g++, x << 2, (y + 3) << 2, (x << 2) + (s32)(w * 4.0f), (y + 10) << 2,
+                                G_TX_RENDERTILE, 0, 0, 1 << 10, 1 << 10);
+        gSPEndDisplayList(g++);
+        __gSPSegmentInterp(gfx++, (i * 16) + MAGIC_METER_INTERP_SEGMENT, &variants[i * 4]);
+    }
+    gSPDisplayList(gfx++, (Gfx*)(SEGMENT_ADDR(MAGIC_METER_INTERP_SEGMENT, 0) | 1));
+    return gfx;
+}
+
+// Same idea for the meter's frame, which widens by 8 per game frame while the capacity steps up (first load, getting
+// magic, double magic). Draws one textured rect whose left/right edges are eased from last game frame's values; the
+// texture must already be loaded. Pass hasPrev = false when there's no usable previous frame.
+static Gfx* Interface_DrawMagicFrameRect(Gfx* gfx, PlayState* play, s32 hasPrev, f32 prevLeft, f32 left, f32 prevRight,
+                                         f32 right, s16 top, s16 bottom, s32 s) {
+    s32 frames = (s32)Ship_GetInterpolationFrameCount();
+    Gfx* variants;
+    s32 i;
+
+    if ((frames <= 1) || !hasPrev || ((prevLeft == left) && (prevRight == right))) {
+        gSPWideTextureRectangle(gfx++, (s32)(left * 4.0f), top << 2, (s32)(right * 4.0f), bottom << 2,
+                                G_TX_RENDERTILE, s, 0, 1 << 10, 1 << 10);
+        return gfx;
+    }
+
+    variants = Graph_Alloc(play->state.gfxCtx, frames * 4 * sizeof(Gfx));
+    for (i = 0; i < frames; i++) {
+        Gfx* g = &variants[i * 4];
+        f32 t = (f32)(i + 1) / (f32)frames;
+        f32 l = prevLeft + ((left - prevLeft) * t);
+        f32 r = prevRight + ((right - prevRight) * t);
+
+        gSPWideTextureRectangle(g++, (s32)(l * 4.0f), top << 2, (s32)(r * 4.0f), bottom << 2, G_TX_RENDERTILE, s, 0,
+                                1 << 10, 1 << 10);
+        gSPEndDisplayList(g++);
+        __gSPSegmentInterp(gfx++, (i * 16) + MAGIC_METER_INTERP_SEGMENT, &variants[i * 4]);
+    }
+    gSPDisplayList(gfx++, (Gfx*)(SEGMENT_ADDR(MAGIC_METER_INTERP_SEGMENT, 0) | 1));
+    return gfx;
+}
+// #endregion
+
 void Interface_DrawMagicBar(PlayState* play) {
     InterfaceContext* interfaceCtx = &play->interfaceCtx;
     s16 magicDrop = R_MAGIC_BAR_LARGE_Y - R_MAGIC_BAR_SMALL_Y + 2;
@@ -3462,6 +3540,38 @@ void Interface_DrawMagicBar(PlayState* play) {
     }
 
     OPEN_DISPS(play->state.gfxCtx);
+
+    // Previous game frame's fill widths for the interpolated magic meter (reset when the bar wasn't drawn last frame)
+    static f32 sPrevMagic = -1.0f;
+    static f32 sPrevMagicTarget = -1.0f;
+    static u32 sPrevMagicFrame = 0;
+    f32 prevMagic = (sPrevMagicFrame + 1 == play->gameplayFrames) ? sPrevMagic : -1.0f;
+    f32 prevMagicTarget = (sPrevMagicFrame + 1 == play->gameplayFrames) ? sPrevMagicTarget : -1.0f;
+    static s16 sPrevMagicCapacity = 0;
+    s32 hasPrevMagicCapacity = (sPrevMagicFrame + 1 == play->gameplayFrames);
+    s16 prevMagicCapacity = sPrevMagicCapacity;
+
+    sPrevMagicCapacity = gSaveContext.magicCapacity;
+
+    sPrevMagic = gSaveContext.magic;
+    sPrevMagicTarget = gSaveContext.magicTarget;
+
+    // #region SOH [Enhancement] Remake-style catch-up: white shows where a refill is headed, green fills into it.
+    static f32 sPrevMagicGain = -1.0f;
+    f32 magicGain = -1.0f;
+    if (CVarGetInteger(CVAR_ENHANCEMENT("HeartMeterCatchUp"), 0)) {
+        if ((gSaveContext.magicState == MAGIC_STATE_ADD) && (gSaveContext.magicTarget > gSaveContext.magic)) {
+            magicGain = gSaveContext.magicTarget;
+        } else if ((gSaveContext.magicState == MAGIC_STATE_FILL) &&
+                   (gSaveContext.magicFillTarget > gSaveContext.magic)) {
+            magicGain = MIN(gSaveContext.magicFillTarget, gSaveContext.magicCapacity);
+        }
+    }
+    f32 prevMagicGain = (sPrevMagicFrame + 1 == play->gameplayFrames) ? sPrevMagicGain : -1.0f;
+    sPrevMagicGain = magicGain;
+    // #endregion
+
+    sPrevMagicFrame = play->gameplayFrames;
 
     if (gSaveContext.magicLevel != 0) {
         s16 X_Margins;
@@ -3556,15 +3666,22 @@ void Interface_DrawMagicBar(PlayState* play) {
         OVERLAY_DISP =
             Gfx_TextureIA8(OVERLAY_DISP, gMagicMeterEndTex, 8, 16, PosX_Start, magicBarY, 8, 16, 1 << 10, 1 << 10);
 
-        OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gMagicMeterMidTex, 24, 16, PosX_MidEnd, magicBarY,
-                                      gSaveContext.magicCapacity, 16, 1 << 10, 1 << 10);
+        // Middle of the frame, as wide as the capacity
+        gDPLoadTextureBlock(OVERLAY_DISP++, gMagicMeterMidTex, G_IM_FMT_IA, G_IM_SIZ_8b, 24, 16, 0,
+                            G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD,
+                            G_TX_NOLOD);
+        OVERLAY_DISP = Interface_DrawMagicFrameRect(
+            OVERLAY_DISP, play, hasPrevMagicCapacity, PosX_MidEnd, PosX_MidEnd, PosX_MidEnd + prevMagicCapacity,
+            PosX_MidEnd + gSaveContext.magicCapacity, magicBarY, magicBarY + 16, 0);
 
+        // Right end cap, mirrored, following the capacity
         gDPLoadTextureBlock(OVERLAY_DISP++, gMagicMeterEndTex, G_IM_FMT_IA, G_IM_SIZ_8b, 8, 16, 0,
                             G_TX_MIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, 3, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
 
-        gSPWideTextureRectangle(OVERLAY_DISP++, ((rMagicBarX + gSaveContext.magicCapacity) + 8) << 2, magicBarY << 2,
-                                ((rMagicBarX + gSaveContext.magicCapacity) + 16) << 2, (magicBarY + 16) << 2,
-                                G_TX_RENDERTILE, 256, 0, 1 << 10, 1 << 10);
+        OVERLAY_DISP = Interface_DrawMagicFrameRect(
+            OVERLAY_DISP, play, hasPrevMagicCapacity, (rMagicBarX + prevMagicCapacity) + 8,
+            (rMagicBarX + gSaveContext.magicCapacity) + 8, (rMagicBarX + prevMagicCapacity) + 16,
+            (rMagicBarX + gSaveContext.magicCapacity) + 16, magicBarY, magicBarY + 16, 256);
 
         gDPPipeSync(OVERLAY_DISP++);
         gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, 0, 0, 0, PRIMITIVE, PRIMITIVE,
@@ -3580,9 +3697,8 @@ void Interface_DrawMagicBar(PlayState* play) {
                                  G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK,
                                  G_TX_NOLOD, G_TX_NOLOD);
 
-            gSPWideTextureRectangle(OVERLAY_DISP++, rMagicFillX << 2, (magicBarY + 3) << 2,
-                                    (rMagicFillX + gSaveContext.magic) << 2, (magicBarY + 10) << 2, G_TX_RENDERTILE, 0,
-                                    0, 1 << 10, 1 << 10);
+            OVERLAY_DISP =
+                Interface_DrawMagicFillRect(OVERLAY_DISP, play, rMagicFillX, magicBarY, prevMagic, gSaveContext.magic);
 
             // Fill the rest of the bar with the normal magic color
             gDPPipeSync(OVERLAY_DISP++);
@@ -3596,9 +3712,8 @@ void Interface_DrawMagicBar(PlayState* play) {
                                 interfaceCtx->magicAlpha);
             }
 
-            gSPWideTextureRectangle(OVERLAY_DISP++, rMagicFillX << 2, (magicBarY + 3) << 2,
-                                    (rMagicFillX + gSaveContext.magicTarget) << 2, (magicBarY + 10) << 2,
-                                    G_TX_RENDERTILE, 0, 0, 1 << 10, 1 << 10);
+            OVERLAY_DISP = Interface_DrawMagicFillRect(OVERLAY_DISP, play, rMagicFillX, magicBarY, prevMagicTarget,
+                                                       gSaveContext.magicTarget);
         } else {
             // Fill the whole bar with the normal magic color
             if (Flags_GetRandomizerInf(RAND_INF_HAS_INFINITE_MAGIC_METER)) {
@@ -3615,9 +3730,25 @@ void Interface_DrawMagicBar(PlayState* play) {
                                  G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK,
                                  G_TX_NOLOD, G_TX_NOLOD);
 
-            gSPWideTextureRectangle(OVERLAY_DISP++, rMagicFillX << 2, (magicBarY + 3) << 2,
-                                    (rMagicFillX + gSaveContext.magic) << 2, (magicBarY + 10) << 2, G_TX_RENDERTILE, 0,
-                                    0, 1 << 10, 1 << 10);
+            if (magicGain >= 0.0f) {
+                // White highlight out to where the refill ends, then the normal fill drawn over it.
+                gDPPipeSync(OVERLAY_DISP++);
+                gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, interfaceCtx->magicAlpha);
+                OVERLAY_DISP = Interface_DrawMagicFillRect(OVERLAY_DISP, play, rMagicFillX, magicBarY,
+                                                           (prevMagicGain >= 0.0f) ? prevMagicGain : magicGain,
+                                                           magicGain);
+                gDPPipeSync(OVERLAY_DISP++);
+                if (Flags_GetRandomizerInf(RAND_INF_HAS_INFINITE_MAGIC_METER)) {
+                    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, magicbar_blue.r, magicbar_blue.g, magicbar_blue.b,
+                                    interfaceCtx->magicAlpha);
+                } else {
+                    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, magicbar_green.r, magicbar_green.g, magicbar_green.b,
+                                    interfaceCtx->magicAlpha);
+                }
+            }
+
+            OVERLAY_DISP =
+                Interface_DrawMagicFillRect(OVERLAY_DISP, play, rMagicFillX, magicBarY, prevMagic, gSaveContext.magic);
         }
     }
 
@@ -5094,6 +5225,24 @@ const char* digitTextures[] = { gCounterDigit0Tex, gCounterDigit1Tex, gCounterDi
                                 gCounterDigit2Tex, gCounterDigit3Tex, gCounterDigit4Tex, gCounterDigit5Tex,
                                 gCounterDigit6Tex, gCounterDigit7Tex, gCounterDigit8Tex };
 
+// #region SOH [Enhancement] Interpolated timer slide
+// When a timer starts it appears near the screen center and slides under the life meter, one step per game frame.
+// The timer is drawn once per game frame, so each interpolated frame gets its own copy at a blended position, picked
+// at render time through an interpolated segment like the magic meter. Positions are in quarter pixels.
+#define TIMER_INTERP_SEGMENT 0x0C
+#define TIMER_INTERP_VARIANT_GFX 128
+
+static Gfx* Interface_DrawTimerTexRect(Gfx* gfx, const void* texture, u8 fmt, s16 textureWidth, s16 textureHeight,
+                                       s32 leftQ, s32 topQ, s16 rectWidth, s16 rectHeight, u16 dsdx, u16 dtdy) {
+    gDPLoadTextureBlock(gfx++, (void*)texture, fmt, G_IM_SIZ_8b, textureWidth, textureHeight, 0,
+                        G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD,
+                        G_TX_NOLOD);
+    gSPWideTextureRectangle(gfx++, leftQ, topQ, leftQ + (rectWidth << 2), topQ + (rectHeight << 2), G_TX_RENDERTILE,
+                            0, 0, dsdx, dtdy);
+    return gfx;
+}
+// #endregion
+
 void Interface_Draw(PlayState* play) {
     static s16 magicArrowEffectsR[] = { 255, 100, 255 };
     static s16 magicArrowEffectsG[] = { 0, 100, 255 };
@@ -6343,37 +6492,93 @@ void Interface_Draw(PlayState* play) {
                     }
                 }
 
-                OVERLAY_DISP =
-                    Gfx_TextureIA8(OVERLAY_DISP, gClockIconTex, 16, 16, svar5, svar2 + 2, 16, 16, 1 << 10, 1 << 10);
+                // SOH [Enhancement] Interpolated timer slide: blend from last game frame's position while it moves
+                static s16 sPrevTimerX = 0;
+                static s16 sPrevTimerY = 0;
+                static s16 sPrevTimerId = -1;
+                static u32 sPrevTimerFrame = 0;
+                s32 timerInterpFrames = (s32)Ship_GetInterpolationFrameCount();
+                s32 lerpTimer = (timerInterpFrames > 1) && (sPrevTimerId == timerId) &&
+                                (sPrevTimerFrame + 1 == play->gameplayFrames) &&
+                                ((svar5 != sPrevTimerX) || (svar2 != sPrevTimerY)) && (ABS(svar5 - sPrevTimerX) < 40) &&
+                                (ABS(svar2 - sPrevTimerY) < 40);
+                s16 timerPrevX = sPrevTimerX;
+                s16 timerPrevY = sPrevTimerY;
+                Gfx* timerRealDisp = NULL;
+                Gfx* timerVariants = NULL;
+                s32 timerVariant;
 
-                // Timer Counter
-                gDPPipeSync(OVERLAY_DISP++);
-                gDPSetCombineLERP(OVERLAY_DISP++, 0, 0, 0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0, 0, 0, 0, PRIMITIVE,
-                                  TEXEL0, 0, PRIMITIVE, 0);
+                sPrevTimerX = svar5;
+                sPrevTimerY = svar2;
+                sPrevTimerId = timerId;
+                sPrevTimerFrame = play->gameplayFrames;
 
-                if (gSaveContext.timerState != TIMER_STATE_OFF) {
-                    if ((gSaveContext.timerSeconds < 10) && (gSaveContext.timerState <= TIMER_STATE_STOP)) {
-                        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 50, 0, 255);
-                    } else {
-                        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, 255);
+                if (lerpTimer) {
+                    timerVariants =
+                        Graph_Alloc(play->state.gfxCtx, timerInterpFrames * TIMER_INTERP_VARIANT_GFX * sizeof(Gfx));
+                    timerRealDisp = OVERLAY_DISP;
+                }
+
+                for (timerVariant = 0; timerVariant < (lerpTimer ? timerInterpFrames : 1); timerVariant++) {
+                    s32 timerXQ = svar5 << 2;
+                    s32 timerYQ = svar2 << 2;
+
+                    if (lerpTimer) {
+                        // Interpolated frame i is shown at step (i + 1) / frames from the previous game frame
+                        f32 t = (f32)(timerVariant + 1) / (f32)timerInterpFrames;
+
+                        timerXQ = (s32)(((f32)timerPrevX + ((f32)(svar5 - timerPrevX) * t)) * 4.0f);
+                        timerYQ = (s32)(((f32)timerPrevY + ((f32)(svar2 - timerPrevY) * t)) * 4.0f);
+                        OVERLAY_DISP = &timerVariants[timerVariant * TIMER_INTERP_VARIANT_GFX];
                     }
-                } else {
-                    if ((gSaveContext.subTimerSeconds < 10) && (gSaveContext.subTimerState <= SUBTIMER_STATE_RESPAWN)) {
-                        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 50, 0, 255);
+
+                    gDPPipeSync(OVERLAY_DISP++);
+                    OVERLAY_DISP = Interface_DrawTimerTexRect(OVERLAY_DISP, gClockIconTex, G_IM_FMT_IA, 16, 16, timerXQ,
+                                                              timerYQ + (2 << 2), 16, 16, 1 << 10, 1 << 10);
+
+                    // Timer Counter
+                    gDPPipeSync(OVERLAY_DISP++);
+                    gDPSetCombineLERP(OVERLAY_DISP++, 0, 0, 0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0, 0, 0, 0, PRIMITIVE,
+                                      TEXEL0, 0, PRIMITIVE, 0);
+
+                    if (gSaveContext.timerState != TIMER_STATE_OFF) {
+                        if ((gSaveContext.timerSeconds < 10) && (gSaveContext.timerState <= TIMER_STATE_STOP)) {
+                            gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 50, 0, 255);
+                        } else {
+                            gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, 255);
+                        }
                     } else {
-                        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 0, 255);
+                        if ((gSaveContext.subTimerSeconds < 10) &&
+                            (gSaveContext.subTimerState <= SUBTIMER_STATE_RESPAWN)) {
+                            gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 50, 0, 255);
+                        } else {
+                            gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 0, 255);
+                        }
+                    }
+
+                    for (svar1 = 0; svar1 < 5; svar1++) {
+                        // clang-format off
+                        //svar5 = svar5 + 8;
+                        //svar5 = OTRGetRectDimensionFromLeftEdge(gSaveContext.timerX[timerId]);
+                        OVERLAY_DISP = Interface_DrawTimerTexRect(OVERLAY_DISP, digitTextures[timerDigits[svar1]],
+                                          G_IM_FMT_I, 8, 16, timerXQ + (timerDigitLeftPos[svar1] << 2),
+                                          timerYQ, digitWidth[svar1], VREG(42), VREG(43) << 1,
+                                          VREG(43) << 1);
+                        // clang-format on
+                    }
+
+                    if (lerpTimer) {
+                        gSPEndDisplayList(OVERLAY_DISP++);
                     }
                 }
 
-                for (svar1 = 0; svar1 < 5; svar1++) {
-                    // clang-format off
-                    //svar5 = svar5 + 8;
-                    //svar5 = OTRGetRectDimensionFromLeftEdge(gSaveContext.timerX[timerId]);
-                    OVERLAY_DISP = Gfx_TextureI8(OVERLAY_DISP, digitTextures[timerDigits[svar1]], 8, 16,
-                                      svar5 + timerDigitLeftPos[svar1],
-                                      svar2, digitWidth[svar1], VREG(42), VREG(43) << 1,
-                                      VREG(43) << 1);
-                    // clang-format on
+                if (lerpTimer) {
+                    OVERLAY_DISP = timerRealDisp;
+                    for (timerVariant = 0; timerVariant < timerInterpFrames; timerVariant++) {
+                        __gSPSegmentInterp(OVERLAY_DISP++, (timerVariant * 16) + TIMER_INTERP_SEGMENT,
+                                           &timerVariants[timerVariant * TIMER_INTERP_VARIANT_GFX]);
+                    }
+                    gSPDisplayList(OVERLAY_DISP++, (Gfx*)(SEGMENT_ADDR(TIMER_INTERP_SEGMENT, 0) | 1));
                 }
             }
         }
@@ -6499,6 +6704,55 @@ void Interface_DrawTotalGameplayTimer(PlayState* play) {
         CLOSE_DISPS(play->state.gfxCtx);
     }
 }
+
+// #region SOH [Enhancement] Remake Environmental Damage
+/**
+ * The environmental hazard the player is in, or PLAYER_ENV_HAZARD_NONE if their tunic (or Super Tunic) protects them.
+ * As of the last Interface_Update.
+ */
+s32 Interface_GetUnprotectedEnvHazard(void) {
+    return sEnvHazard;
+}
+
+/**
+ * Replaces the heat and underwater timers with a quarter heart of damage for every 2 seconds of exposure. Underwater,
+ * exposure starts once Link has been under for longer than his scale lets him dive.
+ */
+static void Interface_UpdateRemakeEnvDamage(PlayState* play) {
+    Player* player = GET_PLAYER(play);
+
+    // Clear a hazard timer that was already running when the option was turned on. Every other timer is left alone.
+    if ((gSaveContext.timerState >= TIMER_STATE_ENV_HAZARD_INIT) &&
+        (gSaveContext.timerState <= TIMER_STATE_ENV_HAZARD_TICK)) {
+        gSaveContext.timerState = TIMER_STATE_OFF;
+        sEnvHazardActive = false;
+    }
+
+    if ((sEnvHazard == PLAYER_ENV_HAZARD_NONE) || (sEnvHazard == PLAYER_ENV_HAZARD_SWIMMING) ||
+        ((sEnvHazard != PLAYER_ENV_HAZARD_HOTROOM) && !Player_IsOutOfDiveTime(player)) || (gSaveContext.health <= 0)) {
+        sRemakeEnvDamageTimer = 0;
+        return;
+    }
+
+    // Hold the count wherever the vanilla timer would be held
+    if ((play->pauseCtx.state != 0) || (play->pauseCtx.debugState != 0) ||
+        (play->gameOverCtx.state != GAMEOVER_INACTIVE) || (play->msgCtx.msgMode != MSGMODE_NONE) ||
+        (player->stateFlags2 & PLAYER_STATE2_ATTEMPT_PLAY_FOR_ACTOR) ||
+        (play->transitionTrigger != TRANS_TRIGGER_OFF) || (play->transitionMode != TRANS_MODE_OFF) ||
+        Play_InCsMode(play)) {
+        return;
+    }
+
+    if (++sRemakeEnvDamageTimer >= REMAKE_ENV_DAMAGE_INTERVAL) {
+        sRemakeEnvDamageTimer = 0;
+        // Applied directly rather than through damagePlayer, so invincibility frames can't swallow a tick and Link
+        // doesn't react to it. Health_ChangeBy halves damage with double defense, which never slowed the vanilla
+        // timers, so double it first to keep the tick at a quarter heart. Player handles death at 0 health.
+        Health_ChangeBy(play, gSaveContext.isDoubleDefenseAcquired ? -(REMAKE_ENV_DAMAGE_AMOUNT * 2)
+                                                                  : -REMAKE_ENV_DAMAGE_AMOUNT);
+    }
+}
+// #endregion
 
 void Interface_Update(PlayState* play) {
     static u8 D_80125B60 = 0;
@@ -6692,37 +6946,44 @@ void Interface_Update(PlayState* play) {
         !Play_InCsMode(play)) {}
 
     if (gSaveContext.rupeeAccumulator != 0) {
-        if (gSaveContext.rupeeAccumulator > 0) {
-            if (gSaveContext.rupees < CUR_CAPACITY(UPG_WALLET)) {
-                gSaveContext.rupeeAccumulator--;
-                gSaveContext.rupees++;
-                Audio_PlaySoundGeneral(NA_SE_SY_RUPY_COUNT, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
-                                       &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
+        // SOH [Enhancement] Count rupees at a steady 60 per second, whatever the game's update rate is (20 FPS in
+        // gameplay, 30 FPS on the pause menu). Vanilla moves one rupee (or ten, for big losses) per update.
+        s32 rupeeSteps = CLAMP(R_UPDATE_RATE, 1, 3);
+        s32 rupeeStep;
+        u8 rupeeCounted = false;
+
+        for (rupeeStep = 0; (rupeeStep < rupeeSteps) && (gSaveContext.rupeeAccumulator != 0); rupeeStep++) {
+            if (gSaveContext.rupeeAccumulator > 0) {
+                if (gSaveContext.rupees < CUR_CAPACITY(UPG_WALLET)) {
+                    gSaveContext.rupeeAccumulator--;
+                    gSaveContext.rupees++;
+                    rupeeCounted = true;
+                } else {
+                    // "Rupee Amount MAX = %d"
+                    osSyncPrintf("ルピー数ＭＡＸ = %d\n", CUR_CAPACITY(UPG_WALLET));
+                    gSaveContext.rupees = CUR_CAPACITY(UPG_WALLET);
+                    gSaveContext.rupeeAccumulator = 0;
+                }
+            } else if (gSaveContext.rupees != 0) {
+                if (gSaveContext.rupeeAccumulator <= -50) {
+                    gSaveContext.rupeeAccumulator += 10;
+                    gSaveContext.rupees -= 10;
+
+                    if (gSaveContext.rupees < 0) {
+                        gSaveContext.rupees = 0;
+                    }
+                } else {
+                    gSaveContext.rupeeAccumulator++;
+                    gSaveContext.rupees--;
+                }
+                rupeeCounted = true;
             } else {
-                // "Rupee Amount MAX = %d"
-                osSyncPrintf("ルピー数ＭＡＸ = %d\n", CUR_CAPACITY(UPG_WALLET));
-                gSaveContext.rupees = CUR_CAPACITY(UPG_WALLET);
                 gSaveContext.rupeeAccumulator = 0;
             }
-        } else if (gSaveContext.rupees != 0) {
-            if (gSaveContext.rupeeAccumulator <= -50) {
-                gSaveContext.rupeeAccumulator += 10;
-                gSaveContext.rupees -= 10;
-
-                if (gSaveContext.rupees < 0) {
-                    gSaveContext.rupees = 0;
-                }
-
-                Audio_PlaySoundGeneral(NA_SE_SY_RUPY_COUNT, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
-                                       &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
-            } else {
-                gSaveContext.rupeeAccumulator++;
-                gSaveContext.rupees--;
-                Audio_PlaySoundGeneral(NA_SE_SY_RUPY_COUNT, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
-                                       &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
-            }
-        } else {
-            gSaveContext.rupeeAccumulator = 0;
+        }
+        if (rupeeCounted) {
+            Audio_PlaySoundGeneral(NA_SE_SY_RUPY_COUNT, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
+                                   &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
         }
         if (gSaveContext.rupeeAccumulator == 0 && gSaveContext.ship.pendingSale != ITEM_NONE) {
             u16 tempSaleItem = gSaveContext.ship.pendingSale;
@@ -6808,7 +7069,9 @@ void Interface_Update(PlayState* play) {
         Interface_UpdateMagicBar(play);
     }
 
-    if (gSaveContext.timerState == TIMER_STATE_OFF) {
+    if (CVarGetInteger(CVAR_ENHANCEMENT("RemakeEnvDamage"), 0)) {
+        Interface_UpdateRemakeEnvDamage(play);
+    } else if (gSaveContext.timerState == TIMER_STATE_OFF) {
         if (((sEnvHazard == PLAYER_ENV_HAZARD_HOTROOM) || (sEnvHazard == PLAYER_ENV_HAZARD_UNDERWATER_FLOOR) ||
              (sEnvHazard == PLAYER_ENV_HAZARD_UNDERWATER_FREE)) &&
             ((gSaveContext.health >> 1) != 0)) {

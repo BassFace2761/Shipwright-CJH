@@ -115,7 +115,7 @@ extern "C" void OTRMessage_Init() {
     CustomMessageManager::Instance->AddCustomMessageTable(customMessageTableID);
     CustomMessageManager::Instance->CreateGetItemMessage(
         customMessageTableID, (GetItemID)TEXT_GS_NO_FREEZE, ITEM_SKULL_TOKEN,
-        CustomMessage("You got a %rGold Skulltula Token%w!&You've collected %r[[gsCount]]%w tokens&in total!\x0E\x3C",
+        CustomMessage("You found %rGold Skulltula #[[gsCount]]%w!\x0E\x3C",
                       "Ein %rGoldenes Skulltula-Symbol%w!&Du hast nun insgesamt %r[[gsCount]]&%wGoldene "
                       "Skulltula-Symbole&gesammelt!\x0E\x3C",
                       "Vous obtenez un %rSymbole de&Skulltula d'or%w! Vous avez&collecté %r[[gsCount]]%w symboles en "
@@ -124,7 +124,7 @@ extern "C" void OTRMessage_Init() {
     CustomMessageManager::Instance->CreateGetItemMessage(
         customMessageTableID, (GetItemID)TEXT_GS_FREEZE, ITEM_SKULL_TOKEN,
         CustomMessage(
-            "You got a %rGold Skulltula Token%w!&You've collected %r[[gsCount]]%w tokens&in total!",
+            "You found %rGold Skulltula #[[gsCount]]%w!",
             "Ein %rGoldenes Skulltula-Symbol%w!&Du hast nun insgesamt %r[[gsCount]]&%wGoldene "
             "Skulltula-Symbole&gesammelt!",
             "Vous obtenez un %rSymbole de&Skulltula d'or%w! Vous avez&collecté %r[[gsCount]]%w symboles en tout!",
@@ -175,4 +175,27 @@ extern "C" void OTRMessage_Init() {
     CustomMessageManager::Instance->CreateMessage(
         customMessageTableID, TEXT_BIG_POE_COLLECTED_RANDO,
         CustomMessage("You have #" + CustomMessage::POINTS("\x01") + "# points.", { QM_RED }));
+    // Equipment reclaimed from a Like-Like that has no vanilla get-item text.
+    CustomMessageManager::Instance->CreateGetItemMessage(
+        customMessageTableID, (GetItemID)TEXT_GET_MASTER_SWORD_RECLAIMED, ITEM_SWORD_MASTER,
+        CustomMessage("You got the %rMaster Sword%w back!", "Du hast das %rMaster-Schwert%w zurück!",
+                      "Vous récupérez l'%rÉpée de Légende%w!", TEXTBOX_TYPE_BLUE));
+    CustomMessageManager::Instance->CreateGetItemMessage(
+        customMessageTableID, (GetItemID)TEXT_GET_KOKIRI_TUNIC_RECLAIMED, ITEM_TUNIC_KOKIRI,
+        CustomMessage("You got your %gKokiri Tunic%w back!", "Du hast Deine %gKokiri-Tunika%w zurück!",
+                      "Vous récupérez votre %gTunique Kokiri%w!", TEXTBOX_TYPE_BLUE));
+    CustomMessageManager::Instance->CreateGetItemMessage(
+        customMessageTableID, (GetItemID)TEXT_GET_KOKIRI_BOOTS_RECLAIMED, ITEM_BOOTS_KOKIRI,
+        CustomMessage("You got your %gKokiri Boots%w back!", "Du hast Deine %gKokiri-Stiefel%w zurück!",
+                      "Vous récupérez vos %gBottes Kokiri%w!", TEXTBOX_TYPE_BLUE));
+    // Like-Like steal text. [[item]] is replaced with the stolen item's name in CustomMessage_RetrieveIfExists.
+    CustomMessageManager::Instance->CreateMessage(
+        customMessageTableID, TEXT_LIKE_LIKE_ATE_ITEM,
+        CustomMessage("The Like-Like ate your&%r[[item]]%w!", "Der Like-Like hat Dein&%r[[item]]%w gefressen!",
+                      "Le Pudding a mangé votre&%r[[item]]%w!"));
+    CustomMessageManager::Instance->CreateMessage(
+        customMessageTableID, TEXT_LIKE_LIKE_KNIFE_BROKE,
+        CustomMessage("Your %rGiant's Knife%w broke on&the Like-Like!",
+                      "Dein %rLangschwert%w ist am&Like-Like zerbrochen!",
+                      "Votre %rLame des Géants%w s'est&brisée sur le Pudding!"));
 }

@@ -16,6 +16,7 @@
 #include "overlays/actors/ovl_En_Elf/z_en_elf.h"
 #include "overlays/actors/ovl_En_Fish/z_en_fish.h"
 #include "overlays/actors/ovl_En_Horse/z_en_horse.h"
+#include "overlays/actors/ovl_En_Stream/z_en_stream.h"
 #include "overlays/effects/ovl_Effect_Ss_Fhg_Flash/z_eff_ss_fhg_flash.h"
 #include "overlays/misc/ovl_kaleido_scope/z_kaleido_scope.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
@@ -37,6 +38,16 @@
 #include <string.h>
 #include <stdlib.h>
 #include <assert.h>
+
+// Like-Like slime debuff (slimeTimer, frames). It can last up to 60 s, but its strength stops growing at 30 s,
+// the old cap, so the speed and colour formulas below (tuned for 0-600) keep their old range.
+#define PLAYER_SLIME_MAX 1200
+#define PLAYER_SLIME_STRENGTH(player) ((f32)MIN((player)->slimeTimer, 600))
+// Slime traction: always grippier than hover boots / ice (accel 0.35, turn 700, turn cap 1350), and it
+// loses grip as the slime builds (strength 0 -> 600). The speed penalty is separate and unchanged.
+#define PLAYER_SLIME_ACCEL(player) (1.6f - PLAYER_SLIME_STRENGTH(player) / 600.0f * 0.8f)      // 1.6 -> 0.8
+#define PLAYER_SLIME_TURN(player) (1800.0f - PLAYER_SLIME_STRENGTH(player) / 600.0f * 800.0f)  // 1800 -> 1000
+#define PLAYER_SLIME_TURN_CAP(player) (s32)(3200.0f - PLAYER_SLIME_STRENGTH(player) / 600.0f * 1400.0f) // 3200 -> 1800
 
 // Some player animations are played at this reduced speed, for reasons yet unclear.
 // This is called "adjusted" for now.
@@ -339,6 +350,7 @@ void Player_Action_808505DC(Player* this, PlayState* play);
 void Player_Action_8085063C(Player* this, PlayState* play);
 void Player_Action_8085076C(Player* this, PlayState* play);
 void Player_Action_808507F4(Player* this, PlayState* play);
+static void Player_CancelFastDins(PlayState* play, Player* this);
 void Player_Action_80850AEC(Player* this, PlayState* play);
 void Player_Action_80850C68(Player* this, PlayState* play);
 void Player_Action_80850E84(Player* this, PlayState* play);
@@ -1632,6 +1644,10 @@ void Player_AnimPlayOnceAdjusted(PlayState* play, Player* this, LinkAnimationHea
 }
 
 void Player_ApplyYawFromAnim(Player* this) {
+    // Blending big turn squishes model, skip it
+    if (ABS(this->skelAnime.jointTable[1].y) > 0x4000) {
+        FrameInterpolation_DontInterpolateChild(&this->actor);
+    }
     this->actor.shape.rot.y += this->skelAnime.jointTable[1].y;
     this->skelAnime.jointTable[1].y = 0;
 }
@@ -2454,7 +2470,7 @@ s32 Player_FriendlyLockOnOrParallel(Player* this) {
 s32 Player_UpdateHostileLockOn(Player* this) {
     if ((this->focusActor != NULL) &&
         (CHECK_FLAG_ALL(this->focusActor->flags, ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE) ||
-         this->focusActor == ACTOR_EN_BOOM)) {
+         this->focusActor->id == ACTOR_EN_BOOM)) {
         this->stateFlags1 |= PLAYER_STATE1_HOSTILE_LOCK_ON;
         return true;
     } else {
@@ -2794,11 +2810,11 @@ LinkAnimationHeader* func_808346C4(PlayState* play, Player* this) {
     if (this->unk_870 < 0.5f) {
         return D_808543A4[Player_HoldsTwoHandedWeapon(this) && !(CVarGetInteger(CVAR_CHEAT("ShieldTwoHanded"), 0) &&
                                                                  (this->heldItemAction != PLAYER_IA_DEKU_STICK) &&
-                                                                 (Player_GetStrength() != PLAYER_STR_GOLD_G))];
+                                                                 (!Player_HasEnhancedGoldGauntlets()))];
     } else {
         return D_808543AC[Player_HoldsTwoHandedWeapon(this) && !(CVarGetInteger(CVAR_CHEAT("ShieldTwoHanded"), 0) &&
                                                                  (this->heldItemAction != PLAYER_IA_DEKU_STICK) &&
-                                                                 (Player_GetStrength() != PLAYER_STR_GOLD_G))];
+                                                                 (!Player_HasEnhancedGoldGauntlets()))];
     }
 }
 
@@ -2997,11 +3013,23 @@ int func_80834E7C(PlayState* play) {
            ((play->shootingGalleryStatus < 0) || CHECK_BTN_ANY(sControlInput->cur.button, buttonsToCheck));
 }
 
+void Player_SetParallel(Player* this);
+
 s32 func_80834EB8(Player* this, PlayState* play) {
     if ((this->unk_6AD == 0) || (this->unk_6AD == 2)) {
         if (Player_IsZTargeting(this) || (Camera_CheckValidMode(Play_GetCamera(play, 0), 7) == 0)) {
             return 1;
         }
+        // #region SOH [Enhancement] Third-Person Aiming: aim from Z-parallel (third person) instead of first person
+        if (CVarGetInteger(CVAR_ENHANCEMENT("ThirdPersonAiming"), 0) && (this->actor.category == ACTORCAT_PLAYER) &&
+            (this->unk_6AD == 0) && !(this->stateFlags1 & PLAYER_STATE1_ON_HORSE) &&
+            (play->shootingGalleryStatus == 0)) {
+            Player_SetParallel(this);
+            this->zTargetActiveTimer = 5;
+            Player_SetThirdPersonAimLatch(true);
+            return 1;
+        }
+        // #endregion
         this->unk_6AD = 2;
     }
 
@@ -3273,6 +3301,10 @@ s32 func_80835800(Player* this, PlayState* play) {
 }
 
 s32 func_80835884(Player* this, PlayState* play) {
+    // Still pulling the boomerang out: don't keep targets picked up during the draw animation.
+    this->boomAimFrames = 0;
+    this->boomTargetCount = 0;
+
     if (LinkAnimation_Update(play, &this->upperSkelAnime)) {
         Player_SetUpperActionFunc(this, func_808358F0);
         LinkAnimation_PlayLoop(play, &this->upperSkelAnime, &gPlayerAnim_link_boom_throw_waitR);
@@ -3300,7 +3332,15 @@ s32 func_808358F0(Player* this, PlayState* play) {
 
     func_80834EB8(this, play);
 
+    // Count frames spent in the aiming view so the target scanner can wait for the camera to settle.
+    if ((this->unk_6AD == 2) && (this->boomAimFrames < 255)) {
+        this->boomAimFrames++;
+    } else if (this->unk_6AD != 2) {
+        this->boomAimFrames = 0;
+    }
+
     if (!sHeldItemButtonIsHeldDown) {
+        this->boomAimFrames = 0;
         Player_SetUpperActionFunc(this, func_808359FC);
         LinkAnimation_PlayOnceSetSpeed(
             play, &this->upperSkelAnime,
@@ -3327,23 +3367,23 @@ s32 func_808359FC(Player* this, PlayState* play) {
         if (boomActor != NULL) {
             EnBoom* boomerang = (EnBoom*)boomActor;
 
-            // --- WIND WAKER HAND-OFF & TIMER LOGIC ---
+            // --- WIND WAKER HAND-OFF ---
+            // The boomerang flies like TWW's daBoomerang_c: it visits these targets in order and returns after the
+            // last one (or, with none, flies to the end of the aim line and back). No return timers.
             if (this->focusActor != NULL) {
-                // Single Z-Target: Override the array with the locked actor, set timer to 15
+                // Single Z-Target (TWW setAimActor): one target, homed in on hard.
                 boomerang->targetCount = 1;
                 boomerang->targetActors[0] = this->focusActor;
-                boomerang->returnTimer = 15;
+                boomerang->thirdPerson = true;
             } else if (this->boomTargetCount > 0) {
-                // Wind Waker Multi-Target: Hand off the custom array, set timer to 30
+                // Wind Waker Multi-Target: Hand off the custom array
                 boomerang->targetCount = this->boomTargetCount;
                 for (int i = 0; i < this->boomTargetCount; i++) {
                     boomerang->targetActors[i] = this->boomTargets[i];
                 }
-                boomerang->returnTimer = 30;
             } else {
-                // No Targets ("Dumb Fire"): Empty array, short timer of 10
+                // No Targets ("Dumb Fire"): free throw along the aim line
                 boomerang->targetCount = 0;
-                boomerang->returnTimer = 10;
             }
 
             // Clear the player's targeting array so it's empty for the next throw
@@ -3356,7 +3396,7 @@ s32 func_808359FC(Player* this, PlayState* play) {
             if (!Player_CheckHostileLockOn(this) && !play->manualCamera) {
                 Player_SetParallel(this);
                 if (boomerang->actor.xzDistToPlayer > boomerang->speed) {
-                    this->focusActor = boomerang;
+                    this->focusActor = &boomerang->actor;
                 }
             }
 
@@ -3409,6 +3449,7 @@ s32 Player_SetupAction(PlayState* play, Player* this, PlayerActionFunc actionFun
         this->stateFlags2 &= ~(PLAYER_STATE2_ATTEMPT_PLAY_FOR_ACTOR | PLAYER_STATE2_PLAY_FOR_ACTOR);
     } else if (Player_Action_808507F4 == this->actionFunc) {
         func_80832340(play, this);
+        Player_CancelFastDins(play, this);
     }
 
     this->actionFunc = actionFunc;
@@ -3522,7 +3563,7 @@ void Player_UseItem(PlayState* play, Player* this, s32 item) {
         if ((itemAction == PLAYER_IA_NONE) || !(this->stateFlags1 & PLAYER_STATE1_IN_WATER) ||
             ((this->actor.bgCheckFlags & 1) &&
              ((itemAction == PLAYER_IA_HOOKSHOT) || (itemAction == PLAYER_IA_LONGSHOT) ||
-              (Player_ActionToMeleeWeapon(itemAction) != 0)))) {
+              (Player_HasEnhancedIronBoots(this) && (Player_ActionToMeleeWeapon(itemAction) != 0))))) {
 
             if ((play->bombchuBowlingStatus == 0) &&
                 (((itemAction == PLAYER_IA_DEKU_STICK) && (AMMO(ITEM_STICK) == 0)) ||
@@ -3875,6 +3916,20 @@ void Player_UpdateZTargeting(Player* this, PlayState* play) {
     s32 usingHoldTargeting;
     s32 isTalking;
 
+    // #region SOH [Enhancement] Third-Person Aiming: act as if Z is held while aiming, until A/B/R is pressed, the
+    // item is put away or a real lock-on starts
+    if ((this->actor.category == ACTORCAT_PLAYER) && Player_GetThirdPersonAimLatch()) {
+        if (!CVarGetInteger(CVAR_ENHANCEMENT("ThirdPersonAiming"), 0) || (this->focusActor != NULL) ||
+            (this->csAction != 0) || (this->stateFlags1 & PLAYER_STATE1_ON_HORSE) ||
+            (play->shootingGalleryStatus != 0) || (!func_8002DD78(this) && !func_808334B4(this)) ||
+            CHECK_BTN_ANY(sControlInput->press.button, BTN_A | BTN_B | BTN_R)) {
+            Player_SetThirdPersonAimLatch(false);
+        } else {
+            zButtonHeld = true;
+        }
+    }
+    // #endregion
+
     if (!zButtonHeld) {
         this->stateFlags1 &= ~PLAYER_STATE1_LOCK_ON_FORCED_TO_RELEASE;
     }
@@ -4112,7 +4167,7 @@ s32 Player_CalcSpeedAndYawFromControlStick(PlayState* play, Player* this, f32* o
 
         if (sControlStickMagnitude != 0.0f) {
             sinFloorPitch = Math_SinS(this->floorPitch);
-            speedCap = this->unk_880 * (1.0f - ((f32)this->slimeTimer / 1500.0f));
+            speedCap = this->unk_880 * (1.0f - (PLAYER_SLIME_STRENGTH(this) / 1500.0f));
             floorPitchInfluence = CLAMP(sinFloorPitch, 0.0f, 0.6f);
 
             if (this->unk_6C4 != 0.0f) {
@@ -4485,7 +4540,7 @@ s32 func_80837818(Player* this) {
     s32 controlStickDirection = this->controlStickDirections[this->controlStickDataIndex];
     s32 sp18;
 
-    if (this->heldItemAction == PLAYER_IA_HAMMER && Player_GetStrength() != PLAYER_STR_GOLD_G) {
+    if (this->heldItemAction == PLAYER_IA_HAMMER && !Player_HasEnhancedGoldGauntlets()) {
         if (controlStickDirection <= PLAYER_STICK_DIR_NONE) {
             controlStickDirection = PLAYER_STICK_DIR_FORWARD;
         }
@@ -4603,7 +4658,37 @@ void func_80837948(PlayState* play, Player* this, s32 arg2) {
  * @note Intangibility prevents taking damage and responses to damage like knockback, while invulnerability only
  * prevents taking damage.
  */
+// Scales a vanilla post-damage invincibility length by the "Invincibility Timer" setting.
+s32 Player_ScaleInvincibilityTimer(s32 timer) {
+    if (timer <= 0) {
+        return timer;
+    }
+
+    switch (CVarGetInteger(CVAR_ENHANCEMENT("InvincibilityTimer"), INVINCIBILITY_TIMER_VANILLA)) {
+        case INVINCIBILITY_TIMER_NONE:
+            return 0;
+        case INVINCIBILITY_TIMER_QUARTER:
+            return CLAMP_MIN(timer / 4, 1);
+        case INVINCIBILITY_TIMER_THIRD:
+            return CLAMP_MIN(timer / 3, 1);
+        case INVINCIBILITY_TIMER_HALF:
+            return CLAMP_MIN(timer / 2, 1);
+        case INVINCIBILITY_TIMER_TWO_THIRDS:
+            return CLAMP_MIN((timer * 2) / 3, 1);
+        case INVINCIBILITY_TIMER_DOUBLE:
+            return CLAMP_MAX(timer * 2, 127);
+        case INVINCIBILITY_TIMER_TRIPLE:
+            return CLAMP_MAX(timer * 3, 127);
+        case INVINCIBILITY_TIMER_INFINITE:
+            return 127; // Held at this value; see the countdown in Player_UpdateCommon.
+        case INVINCIBILITY_TIMER_VANILLA:
+        default:
+            return timer;
+    }
+}
+
 void Player_SetIntangibility(Player* this, s32 timer) {
+    timer = Player_ScaleInvincibilityTimer(timer);
     if (this->invincibilityTimer >= 0) {
         this->invincibilityTimer = timer;
         this->damageFlickerAnimCounter = 0;
@@ -4852,7 +4937,9 @@ void func_80838280(Player* this) {
 
 void func_808382BC(Player* this) {
     if ((this->invincibilityTimer >= 0) && (this->invincibilityTimer < 20)) {
-        this->invincibilityTimer = 0;
+        this->invincibilityTimer = CVarGetInteger(CVAR_ENHANCEMENT("KnockdownInvulnerability"), 0)
+                                       ? 0
+                                       : Player_ScaleInvincibilityTimer(20);
     }
 }
 
@@ -4920,9 +5007,8 @@ s32 func_808382DC(Player* this, PlayState* play) {
             }
 
             this->actor.colChkInfo.damage += this->knockbackDamage;
-            s32 invincibilityTimer = CVarGetInteger(CVAR_ENHANCEMENT("KnockbackInvincibility"), 0) != 0
-                                         ? 0
-                                         : 20 * CVarGetFloat(CVAR_ENHANCEMENT("InvincibilityTimerMulti"), 1.0f);
+            // Scaled by the Invincibility Timer setting inside Player_SetIntangibility.
+            s32 invincibilityTimer = CVarGetInteger(CVAR_ENHANCEMENT("KnockdownInvulnerability"), 0) ? 0 : 20;
             func_80837C0C(play, this, knockbackResponse[this->knockbackType - 1], this->knockbackSpeed,
                           this->knockbackYVelocity, this->knockbackRot, invincibilityTimer);
         } else {
@@ -4953,12 +5039,12 @@ s32 func_808382DC(Player* this, PlayState* play) {
                                 anim = D_808543BC[Player_HoldsTwoHandedWeapon(this) &&
                                                   !(CVarGetInteger(CVAR_CHEAT("ShieldTwoHanded"), 0) &&
                                                     (this->heldItemAction != PLAYER_IA_DEKU_STICK) &&
-                                                    (Player_GetStrength() != PLAYER_STR_GOLD_G))];
+                                                    (!Player_HasEnhancedGoldGauntlets()))];
                             } else {
                                 anim = D_808543B4[Player_HoldsTwoHandedWeapon(this) &&
                                                   !(CVarGetInteger(CVAR_CHEAT("ShieldTwoHanded"), 0) &&
                                                     (this->heldItemAction != PLAYER_IA_DEKU_STICK) &&
-                                                    (Player_GetStrength() != PLAYER_STR_GOLD_G))];
+                                                    (!Player_HasEnhancedGoldGauntlets()))];
                             }
                             LinkAnimation_PlayOnce(play, &this->upperSkelAnime, anim);
                         } else {
@@ -4966,7 +5052,7 @@ s32 func_808382DC(Player* this, PlayState* play) {
                                                 D_808543C4[Player_HoldsTwoHandedWeapon(this) &&
                                                            !(CVarGetInteger(CVAR_CHEAT("ShieldTwoHanded"), 0) &&
                                                              (this->heldItemAction != PLAYER_IA_DEKU_STICK) &&
-                                                             (Player_GetStrength() != PLAYER_STR_GOLD_G))]);
+                                                             (!Player_HasEnhancedGoldGauntlets()))]);
                         }
                     }
 
@@ -5012,7 +5098,7 @@ s32 func_808382DC(Player* this, PlayState* play) {
                 }
 
                 func_80837C0C(play, this, sp4C, 4.0f, 5.0f, Actor_WorldYawTowardActor(ac, &this->actor),
-                              20 * CVarGetFloat(CVAR_ENHANCEMENT("InvincibilityTimerMultiplier"), 1.0f));
+                              20);
             } else if (this->invincibilityTimer != 0) {
                 return 0;
             } else {
@@ -5030,7 +5116,7 @@ s32 func_808382DC(Player* this, PlayState* play) {
                     this->floorTypeTimer = 0;
                     this->actor.colChkInfo.damage = 4;
                     func_80837C0C(play, this, PLAYER_HIT_RESPONSE_NONE, 4.0f, 5.0f, this->actor.shape.rot.y,
-                                  20 * CVarGetFloat(CVAR_ENHANCEMENT("InvincibilityTimerMultiplier"), 1.0f));
+                                  20);
                 } else {
                     return 0;
                 }
@@ -5713,7 +5799,7 @@ void func_8083A0F4(PlayState* play, Player* this) {
                 this->stateFlags1 |= PLAYER_STATE1_IN_CUTSCENE;
                 anim = &gPlayerAnim_link_normal_heavy_carry;
             } else if ((interactActorId == ACTOR_EN_ISHI) && ((interactRangeActor->params & 0xF) == 1)) {
-                if (Player_GetStrength() == PLAYER_STR_GOLD_G) {
+                if (Player_HasEnhancedGoldGauntlets()) {
                     Player_SetupAction(play, this, Player_Action_80846050, 0);
                     anim = GET_PLAYER_ANIM(PLAYER_ANIMGROUP_carryB, this->modelAnimType);
                 } else {
@@ -6059,6 +6145,32 @@ void func_8083AE40(Player* this, s16 objectId) {
     }
 }
 
+#define PLAYER_FAST_DINS_ANIM_SPEED (0.83f * 1.5f)
+// Frames from the slam until the fire reaches full range (MagicFire's fast expansion), after which Link recovers 25%
+// faster.
+#define PLAYER_FAST_DINS_FULL_RANGE_FRAMES 18
+#define PLAYER_FAST_DINS_RECOVERY_SPEED (PLAYER_FAST_DINS_ANIM_SPEED * 1.25f)
+
+// Faster Din's Fire: lets the held fire go and only now consumes the magic
+static void Player_ReleaseFastDins(Player* this) {
+    if ((this->fastDinsFire != NULL) && (this->fastDinsFire->update != NULL)) {
+        this->fastDinsFire->params = 2; // MAGIC_FIRE_PARAM_FAST_RELEASE
+        gSaveContext.magicState = MAGIC_STATE_CONSUME_SETUP;
+    }
+    this->fastDinsFire = NULL;
+}
+
+// Faster Din's Fire: Link was interrupted before the slam, so the spell fizzles and no magic is spent
+static void Player_CancelFastDins(PlayState* play, Player* this) {
+    if (this->fastDinsFire != NULL) {
+        if (this->fastDinsFire->update != NULL) {
+            Actor_Kill(this->fastDinsFire);
+        }
+        this->fastDinsFire = NULL;
+        Magic_Reset(play);
+    }
+}
+
 void func_8083AF44(PlayState* play, Player* this, s32 magicSpell) {
     Player_SetupActionPreserveItemAction(play, this, Player_Action_808507F4, 0);
 
@@ -6071,7 +6183,26 @@ void func_8083AF44(PlayState* play, Player* this, s32 magicSpell) {
     //! When `MAGIC_STATE_CONSUME_SETUP` is set in `Player_Action_808507F4`, magic will eventually be
     //! consumed to a stale target value. If that stale target value is higher than the current
     //! magic value, it will be consumed to zero.
-    Magic_RequestChange(play, sMagicSpellCosts[magicSpell], MAGIC_CONSUME_WAIT_PREVIEW);
+    s32 magicOk = Magic_RequestChange(play, sMagicSpellCosts[magicSpell], MAGIC_CONSUME_WAIT_PREVIEW);
+
+    // Faster Din's Fire: no charge-up, no camera cutscene, no freeze. Link goes straight into the
+    // slam-down while staying vulnerable, and the fire bursts straight out to full range.
+    if (CVarGetInteger(CVAR_ENHANCEMENT("FasterDins"), 0) && (this->itemAction == PLAYER_IA_DINS_FIRE)) {
+        // The fire is spawned now so it can show the charging spark at Link's hands, but it isn't released (and
+        // magic isn't consumed) until the slam lands. See Player_ReleaseFastDins.
+        if (magicOk && ((this->fastDinsFire = Actor_Spawn(&play->actorCtx, play, ACTOR_MAGIC_FIRE, this->actor.world.pos.x,
+                                                          this->actor.world.pos.y, this->actor.world.pos.z, 0, 0, 0,
+                                                          1 /* MAGIC_FIRE_PARAM_FAST */, true)) != NULL)) {
+            LinkAnimation_PlayOnceSetSpeed(play, &this->skelAnime, &gPlayerAnim_link_magic_tamashii1,
+                                           PLAYER_FAST_DINS_ANIM_SPEED);
+            this->av2.actionVar2 = 1;
+            this->fastDinsRecoveryTimer = 0;
+        } else {
+            Magic_Reset(play);
+            func_80839FFC(this, play);
+        }
+        return;
+    }
 
     u8 isFastFarores = CVarGetInteger(CVAR_ENHANCEMENT("FastFarores"), 0) && this->itemAction == PLAYER_IA_FARORES_WIND;
 
@@ -6411,6 +6542,7 @@ s32 Player_ActionHandler_0(Player* this, PlayState* play) {
 
 void func_8083BA90(PlayState* play, Player* this, s32 arg2, f32 xzVelocity, f32 yVelocity) {
     func_80837948(play, this, arg2);
+    this->jumpSlashSpeed = 0.0f; // Set again by Player_SetDynamicJumpslashSpeed for Target Jump Slash.
     Player_SetupAction(play, this, Player_Action_80844AF4, 0);
 
     this->stateFlags3 |= PLAYER_STATE3_MIDAIR;
@@ -6483,61 +6615,62 @@ void func_8083BCD0(Player* this, PlayState* play, s32 controlStickDirection) {
 
 extern f32 sMeleeWeaponLengths[];
 
+// Target Jump Slash: aim the lock-on jump slash at the target and pick an XZ speed that lands Link
+// at striking distance. The speed is held for the whole jump in Player_Action_80844AF4; without that, the
+// airborne stick handling there steps linearVelocity back toward the stick's speed every frame, which is why
+// the speed only sometimes applied before.
 void Player_SetDynamicJumpslashSpeed(Player* this, PlayState* play) {
+    const f32 maxJumpSpeed = 15.0f;
+    const f32 gravity = 1.2f; // Player_Action_80844AF4 sets actor.gravity = -1.2f
+    f32 vy = this->actor.velocity.y;
+    s32 weaponIndex;
+    f32 strikeDist;
+    f32 distXZ;
+    f32 deltaY;
+    f32 discriminant;
+    f32 airTime;
+
+    this->jumpSlashSpeed = 0.0f;
+
     if (this->focusActor == NULL) {
         return;
     }
 
-    float MAX_Y_DROP = -1000.0f;
-    float MAX_JUMP_SPEED = 15.0f;
+    // Face the target so the jump travels toward it.
+    this->yaw = this->actor.shape.rot.y = Math_Vec3f_Yaw(&this->actor.world.pos, &this->focusActor->world.pos);
 
-    // 1. Get the current weapon index
-    s32 weaponIndex = Player_GetMeleeWeaponHeld(this);
+    // Land so the outer part of the current weapon's blade meets the target's edge instead of Link jumping into it.
+    // Reach = how far Link's hands sit in front of him during the slash, plus ~70% of the blade (weapon lengths are
+    // in limb units, x0.01). Deku Stick has no entry in sMeleeWeaponLengths, so it gets a fixed reach.
+    weaponIndex = Player_GetMeleeWeaponHeld(this);
+    if ((weaponIndex <= 0) || (weaponIndex > 5) || (sMeleeWeaponLengths[weaponIndex] <= 0.0f)) {
+        strikeDist = 30.0f;
+    } else {
+        strikeDist = (sMeleeWeaponLengths[weaponIndex] * 0.01f) * 0.7f;
+    }
+    strikeDist += (LINK_IS_ADULT ? 20.0f : 15.0f) + this->focusActor->colChkInfo.cylRadius;
 
-    // Array bounds safety check (fallback to Kokiri Sword length if something goes wrong)
-    if (weaponIndex < 0 || weaponIndex > 5) {
-        weaponIndex = 1;
+    distXZ = Math_Vec3f_DistXZ(&this->actor.world.pos, &this->focusActor->world.pos) - strikeDist;
+    if (distXZ < 0.0f) {
+        distXZ = 0.0f;
     }
 
-    // 2. Convert raw length to world units (assuming 0.01f scale) and find the center
-    float weaponLengthWorld = sMeleeWeaponLengths[weaponIndex] * 0.01f;
-    float idealHitDistance = weaponLengthWorld / 2.0f;
-
-    // 3. Calculate distance and apply the weapon offset
-    float rawDistXZ = Math_Vec3f_DistXZ(&this->actor.world.pos, &this->focusActor->world.pos);
-    float targetDistXZ = rawDistXZ - idealHitDistance;
-
-    // 4. Prevent backward jumps if Link is already too close
-    if (targetDistXZ < 0.0f) {
-        targetDistXZ = 0.0f;
+    // Time until Link falls back to the target's height: y(t) = vy*t - g*t^2/2 = deltaY.
+    deltaY = this->focusActor->world.pos.y - this->actor.world.pos.y;
+    discriminant = SQ(vy) - 2.0f * gravity * deltaY;
+    if (discriminant < 0.0f) {
+        // Target is higher than the jump can reach; use the apex time.
+        airTime = vy / gravity;
+    } else {
+        airTime = (vy + sqrtf(discriminant)) / gravity;
     }
-    // --------------------------
 
-    float deltaY = this->focusActor->world.pos.y - this->actor.world.pos.y;
-    float vy = 5.0f;
-    float g = 1.0f;
-
-    if (deltaY > MAX_Y_DROP) {
-        float t = 0.0f;
-        float discriminant = (vy * vy) - (2.0f * g * deltaY);
-
-        if (discriminant >= 0.0f) {
-            t = (vy + sqrtf(discriminant)) / g;
-        } else {
-            t = (2.0f * vy) / g;
-        }
-
-        if (t > 0.0f) {
-            // Use our newly adjusted targetDistXZ instead of the raw distance
-            float requiredSpeedXZ = targetDistXZ / t;
-
-            if (requiredSpeedXZ > MAX_JUMP_SPEED) {
-                this->linearVelocity = MAX_JUMP_SPEED;
-            } else {
-                this->linearVelocity = requiredSpeedXZ;
-            }
-        }
+    if (airTime <= 0.0f) {
+        return;
     }
+
+    this->linearVelocity = CLAMP_MAX(distXZ / airTime, maxJumpSpeed);
+    this->jumpSlashSpeed = this->linearVelocity;
 }
 
 s32 Player_ActionHandler_10(Player* this, PlayState* play) {
@@ -7281,6 +7414,11 @@ void func_8083DC54(Player* this, PlayState* play) {
     f32 temp1;
     Vec3f sp34;
 
+    // SOH [Enhancement] Third-Person Aiming owns the aim; don't level it back out
+    if (Player_IsThirdPersonAiming(play, this)) {
+        return;
+    }
+
     if (this->focusActor != NULL) {
         if (func_8002DD78(this) || func_808334B4(this)) {
             func_8083DB98(this, true);
@@ -7341,7 +7479,7 @@ void func_8083DFE0(Player* this, f32* arg1, s16* arg2) {
         float maxSpeed = R_RUN_SPEED_LIMIT / 100.0f;
 
         if (this->slimeTimer != 0) {
-            maxSpeed *= (0.8f - ((f32)this->slimeTimer / 3000.0f));
+            maxSpeed *= (0.8f - (PLAYER_SLIME_STRENGTH(this) / 3000.0f));
         }
 
         if (CVarGetInteger(CVAR_ENHANCEMENT("MMBunnyHood"), BUNNY_HOOD_VANILLA) == BUNNY_HOOD_FAST_AND_JUMP &&
@@ -7597,7 +7735,8 @@ s32 Player_ActionHandler_2(Player* this, PlayState* play) {
                 this->getItemEntry = (GetItemEntry)GET_ITEM_NONE;
             }
         } else if (CHECK_BTN_ALL(sControlInput->press.button, BTN_A) &&
-                   !(this->stateFlags1 & PLAYER_STATE1_CARRYING_ACTOR)) {
+                   !(this->stateFlags1 & PLAYER_STATE1_CARRYING_ACTOR) &&
+                   (!(this->stateFlags2 & PLAYER_STATE2_UNDERWATER) || Player_HasEnhancedIronBoots(this))) {
             if (this->getItemId != GI_NONE) {
                 GetItemEntry giEntry;
                 if (this->getItemEntry.objectId == OBJECT_INVALID) {
@@ -8145,9 +8284,18 @@ s32 func_8083FC68(Player* this, f32 arg1, s16 arg2) {
     return 0;
 }
 
+s16 func_8084ABD8(PlayState* play, Player* this, s32 arg2, s16 arg3);
+
 s32 func_8083FD78(Player* this, f32* arg1, s16* arg2, PlayState* play) {
     s16 sp2E = *arg2 - this->parallelYaw;
     u16 sp2C = ABS(sp2E);
+
+    // #region SOH [Enhancement] Third-Person Aiming: the left stick walks forward, back and sideways like when aiming
+    // at a lock-on target. Aiming itself happens once per frame right after the action runs.
+    if (Player_IsThirdPersonAiming(play, this)) {
+        return func_8083FC68(this, *arg1, *arg2);
+    }
+    // #endregion
 
     if ((func_8002DD78(this) || func_808334B4(this)) && (this->focusActor == NULL)) {
         *arg1 *= Math_SinS(sp2C);
@@ -9460,7 +9608,7 @@ s32 func_80842DF4(PlayState* play, Player* this) {
                 if (this->actor.colChkInfo.atHitEffect == 1) {
                     this->actor.colChkInfo.damage = 8;
                     func_80837C0C(play, this, PLAYER_HIT_RESPONSE_ELECTRIC_SHOCK, 0.0f, 0.0f, this->actor.shape.rot.y,
-                                  20 * CVarGetFloat(CVAR_ENHANCEMENT("InvincibilityTimerMultiplier"), 1.0f));
+                                  20);
                     return 1;
                 }
             }
@@ -9719,6 +9867,31 @@ void Player_Action_80843A38(Player* this, PlayState* play) {
 
 static Vec3f D_808545E4 = { 0.0f, 0.0f, 5.0f };
 
+// #region SOH [Enhancement] Instant Fairy Revive (Wind Waker / Twilight Princess style): the moment Link runs out of
+// health, a bottled fairy pops out and heals him on the spot, with no death animation or game over sequence.
+// Health is set to a quarter heart right away so the "health is 0" check can't fire again on the next frame while
+// the heal is still filling in (that repeat is what spawns fairies endlessly).
+static s32 Player_TryInstantFairyRevive(PlayState* play, Player* this) {
+    static Vec3f fairyOffset = { 0.0f, 0.0f, 5.0f };
+    Vec3f fairyPos;
+
+    if (!CVarGetInteger(CVAR_ENHANCEMENT("InstantFairyRevive"), 0) || (this->stateFlags1 & PLAYER_STATE1_DEAD) ||
+        !Inventory_ConsumeFairy(play)) {
+        return false;
+    }
+
+    gSaveContext.health = 4;
+    gSaveContext.healthAccumulator = MAX_HEALTH;
+    fairyPos = this->actor.world.pos;
+    fairyPos.y += 30.0f;
+    Player_SpawnFairy(play, this, &fairyPos, &fairyOffset, FAIRY_REVIVE_BOTTLE);
+    Player_PlaySfx(this, NA_SE_EV_BOTTLE_CAP_OPEN);
+    Player_PlaySfx(this, NA_SE_EV_FIATY_HEAL - SFX_FLAG);
+    Player_SetInvulnerability(this, -40);
+    return true;
+}
+// #endregion
+
 void func_80843AE8(PlayState* play, Player* this) {
     if (this->av2.actionVar2 != 0) {
         if (this->av2.actionVar2 > 0) {
@@ -9747,12 +9920,11 @@ void func_80843AE8(PlayState* play, Player* this) {
             func_800F47FC();
         }
     } else if (this->av1.actionVar1 != 0) {
-        // this->av2.actionVar2 = 60;
+        this->av2.actionVar2 = 60;
         Player_SpawnFairy(play, this, &this->actor.world.pos, &D_808545E4, FAIRY_REVIVE_DEATH);
         Player_PlaySfx(this, NA_SE_EV_BOTTLE_CAP_OPEN);
         Player_PlaySfx(this, NA_SE_EV_FIATY_HEAL - SFX_FLAG);
-        gSaveContext.healthAccumulator = MAX_HEALTH;
-        // OnePointCutscene_Init(play, 9908, 125, &this->actor, MAIN_CAM);
+        OnePointCutscene_Init(play, 9908, 125, &this->actor, MAIN_CAM);
     } else if (play->gameOverCtx.state == GAMEOVER_DEATH_WAIT_GROUND) {
         play->gameOverCtx.state = GAMEOVER_DEATH_DELAY_MENU;
         if (!CVarGetInteger(CVAR_ENHANCEMENT("PersistentMasks"), 0)) {
@@ -9846,7 +10018,7 @@ s32 func_80843E64(PlayState* play, Player* this) {
             return -1;
         }
 
-        Player_SetIntangibility(this, 40 * CVarGetFloat(CVAR_ENHANCEMENT("InvincibilityTimerMult"), 1.0f));
+        Player_SetIntangibility(this, 40);
         Player_RequestQuake(play, 32967, 2, 30);
         Player_RequestRumble(this, impactInfo->rumbleStrength, impactInfo->rumbleDuration,
                              impactInfo->rumbleDecreaseRate, 0);
@@ -10014,6 +10186,11 @@ static AnimSfxEntry sRollAnimSfxList[] = {
     { 0, -ANIMSFX_DATA(ANIMSFX_TYPE_LANDING, 18) },
 };
 
+// Used by collision checking so a rolling Link's hits don't damage enemies
+s32 Player_IsRolling(Player* this) {
+    return this->actionFunc == Player_Action_Roll;
+}
+
 void Player_Action_Roll(Player* this, PlayState* play) {
     Actor* ocCollidedActor;
     s32 interruptResult;
@@ -10150,10 +10327,18 @@ void Player_Action_80844AF4(Player* this, PlayState* play) {
         func_8084285C(this, 6.0f, 7.0f, 99.0f);
 
         if (!(this->actor.bgCheckFlags & 1)) {
+            if (this->jumpSlashSpeed > 0.0f) {
+                // Target Jump Slash: a committed launch. Hold the speed and the heading picked at takeoff; no steering
+                // toward the target mid-air (that made Link chase it).
+                this->linearVelocity = this->jumpSlashSpeed;
+                return;
+            }
             Player_GetMovementSpeedAndYaw(this, &speedTarget, &yawTarget, SPEED_MODE_LINEAR, play);
             func_8083DFE0(this, &speedTarget, &this->yaw);
             return;
         }
+
+        this->jumpSlashSpeed = 0.0f;
 
         if (func_80843E64(play, this) >= 0) {
             this->meleeWeaponAnimation += 2;
@@ -11529,6 +11714,9 @@ void Player_ProcessSceneCollision(PlayState* play, Player* this) {
                      (this->currentBoots != PLAYER_BOOTS_IRON) && !(this->swallowed) ||
                  ((sIsFloorConveyor != 0) && (this->actor.bgCheckFlags & 1)))) {
                 sConveyorYaw = SurfaceType_GetConveyorDirection(&play->colCtx, floorPoly, this->actor.floorBgId) << 10;
+                if (sIsFloorConveyor == 0) {
+                    EnStream_CurveCurrentYaw(play, &this->actor, &sConveyorYaw);
+                }
             } else {
                 sConveyorSpeed = 0;
             }
@@ -11774,7 +11962,8 @@ void Player_UpdateCamAndSeqModes(PlayState* play, Player* this) {
         if (this->csAction != 0) {
             Camera_ChangeMode(Play_GetCamera(play, 0), CAM_MODE_NORMAL);
         } else if (!(this->stateFlags1 & PLAYER_STATE1_FIRST_PERSON)) {
-            if ((this->actor.parent != NULL) && (this->stateFlags3 & PLAYER_STATE3_FLYING_WITH_HOOKSHOT)) {
+            if ((this->actor.parent != NULL) && (this->stateFlags3 & PLAYER_STATE3_FLYING_WITH_HOOKSHOT) &&
+                !CVarGetInteger(CVAR_ENHANCEMENT("DisableHookshotCamera"), 0)) {
                 camMode = CAM_MODE_HOOKSHOT;
                 Camera_SetParam(Play_GetCamera(play, 0), 8, this->actor.parent);
             } else if (Player_Action_8084377C == this->actionFunc) {
@@ -11989,6 +12178,58 @@ void Player_UpdateBodyBurn(PlayState* play, Player* this) {
         this->bodyIsBurning = false;
     }
 }
+
+// #region SOH [Enhancement] Remake Environmental Damage
+/**
+ * Keeps two small flames on Link's upper body while he's in a hot room without protection. Purely visual: this doesn't
+ * touch bodyIsBurning, so there's no burn damage, sound or Deku Shield loss. The damage is in Interface_Update.
+ */
+void Player_UpdateHeatFlames(PlayState* play, Player* this) {
+    static const u8 sUpperBodyParts[] = {
+        PLAYER_BODYPART_HEAD,       PLAYER_BODYPART_COLLAR,    PLAYER_BODYPART_L_SHOULDER, PLAYER_BODYPART_L_FOREARM,
+        PLAYER_BODYPART_R_SHOULDER, PLAYER_BODYPART_R_FOREARM, PLAYER_BODYPART_TORSO,
+    };
+    static u8 sFlameBodyParts[2];
+    static u8 sFlamesPicked = false;
+    s32 first;
+    s32 second;
+    s32 i;
+
+    if (!CVarGetInteger(CVAR_ENHANCEMENT("RemakeEnvDamage"), 0) ||
+        (Interface_GetUnprotectedEnvHazard() != PLAYER_ENV_HAZARD_HOTROOM) || (gSaveContext.health <= 0)) {
+        sFlamesPicked = false;
+        return;
+    }
+
+    // Pick two different points each time Link is exposed, and keep them until he's safe again
+    if (!sFlamesPicked) {
+        first = Rand_S16Offset(0, ARRAY_COUNT(sUpperBodyParts));
+        second = (first + Rand_S16Offset(1, ARRAY_COUNT(sUpperBodyParts) - 1)) % ARRAY_COUNT(sUpperBodyParts);
+        sFlameBodyParts[0] = sUpperBodyParts[first];
+        sFlameBodyParts[1] = sUpperBodyParts[second];
+        sFlamesPicked = true;
+    }
+
+    if ((play->csCtx.state != CS_STATE_IDLE) || (this->stateFlags2 & PLAYER_STATE2_DISABLE_DRAW)) {
+        return;
+    }
+
+    // Don't put flames in front of the camera in first person (same check as Player_Draw)
+    if (this->unk_6AD != 0) {
+        Vec3f projectedHeadPos;
+
+        SkinMatrix_Vec3fMtxFMultXYZ(&play->viewProjectionMtxF, &this->actor.focus.pos, &projectedHeadPos);
+        if (projectedHeadPos.z < -4.0f) {
+            return;
+        }
+    }
+
+    // Each flame lasts one update and follows its body part, so they're spawned again every update like burning is
+    for (i = 0; i < ARRAY_COUNT(sFlameBodyParts); i++) {
+        EffectSsFireTail_SpawnFlameOnPlayer(play, 0.1f + Rand_ZeroFloat(0.02f), sFlameBodyParts[i], 1.0f);
+    }
+}
+// #endregion
 
 void Player_DetectRumbleSecrets(Player* this) {
     if (CHECK_QUEST_ITEM(QUEST_STONE_OF_AGONY)) {
@@ -12223,14 +12464,17 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
     if (this->invincibilityTimer < 0) {
         this->invincibilityTimer++;
     } else if (this->invincibilityTimer > 0) {
-        this->invincibilityTimer--;
+        if (CVarGetInteger(CVAR_ENHANCEMENT("InvincibilityTimer"), INVINCIBILITY_TIMER_VANILLA) !=
+            INVINCIBILITY_TIMER_INFINITE) {
+            this->invincibilityTimer--;
+        }
     }
 
     if (this->slimeTimer != 0 && this->actor.parent == NULL) {
         this->slimeTimer--;
     }
-    if (this->slimeTimer > 600) {
-        this->slimeTimer = 600;
+    if (this->slimeTimer > PLAYER_SLIME_MAX) {
+        this->slimeTimer = PLAYER_SLIME_MAX;
     }
 
     if (this->unk_890 != 0) {
@@ -12253,6 +12497,10 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
 
     if (this->bodyIsBurning) {
         Player_UpdateBodyBurn(play, this);
+    }
+
+    if (this->actor.category == ACTORCAT_PLAYER) {
+        Player_UpdateHeatFlames(play, this);
     }
 
     if ((this->stateFlags3 & PLAYER_STATE3_RESTORE_NAYRUS_LOVE) && (gSaveContext.nayrusLoveTimer != 0) &&
@@ -12330,7 +12578,12 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
                   GameInteractor_GetSlipperyFloorActive()) &&
                  !(this->stateFlags1 & (PLAYER_STATE1_IN_WATER | PLAYER_STATE1_IN_CUTSCENE)))) {
                 f32 linearVelocity = this->linearVelocity;
-                f32 accel = this->slimeTimer != 0 ? (0.75f - ((f32)this->slimeTimer / 960.0f)) : 0.35f;
+                // Slime's own traction, unless ice or hover boots (which slip more) already apply.
+                s32 slimed = this->slimeTimer != 0 && this->currentBoots != PLAYER_BOOTS_HOVER &&
+                             !((this->actor.bgCheckFlags & 1) && (sFloorType == 5) &&
+                               (this->currentBoots != PLAYER_BOOTS_IRON)) &&
+                             !GameInteractor_GetSlipperyFloorActive();
+                f32 accel = slimed ? PLAYER_SLIME_ACCEL(this) : 0.35f;
                 s16 yaw = this->yaw;
                 s16 yawDiff = this->actor.world.rot.y - yaw;
                 s32 pad;
@@ -12347,9 +12600,9 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
                 if (this->linearVelocity != 0.0f) {
                     s32 phi_v0;
 
-                    phi_v0 = (fabsf(this->linearVelocity) * 700.0f * (1.0f - ((f32)this->slimeTimer / 750.0f))) -
+                    phi_v0 = (fabsf(this->linearVelocity) * (slimed ? PLAYER_SLIME_TURN(this) : 700.0f)) -
                              (fabsf(this->actor.speedXZ) * 100.0f);
-                    phi_v0 = CLAMP(phi_v0, 0, 1350);
+                    phi_v0 = CLAMP(phi_v0, 0, slimed ? PLAYER_SLIME_TURN_CAP(this) : 1350);
 
                     Math_ScaledStepToS(&this->actor.world.rot.y, yaw, phi_v0);
                 }
@@ -12433,7 +12686,8 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
         if (!Player_InBlockingCsMode(play, this) && !(this->stateFlags2 & PLAYER_STATE2_CRAWLING)) {
             func_8083D53C(play, this);
 
-            if ((this->actor.category == ACTORCAT_PLAYER) && (gSaveContext.health == 0)) {
+            if ((this->actor.category == ACTORCAT_PLAYER) && (gSaveContext.health == 0) &&
+                !Player_TryInstantFairyRevive(play, this)) {
                 if (this->stateFlags1 &
                     (PLAYER_STATE1_HANGING_OFF_LEDGE | PLAYER_STATE1_CLIMBING_LEDGE | PLAYER_STATE1_CLIMBING_LADDER)) {
                     func_80832440(play, this);
@@ -12519,6 +12773,13 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
                                   this, input)) {
             this->actionFunc(this, play);
         }
+
+        // #region SOH [Enhancement] Third-Person Aiming: free-aim with the right stick exactly once per frame, after
+        // the action, so movement actions (and switching between them) can't skip it, double it, or level it out
+        if (Player_IsThirdPersonAiming(play, this)) {
+            func_8084ABD8(play, this, 1, 0);
+        }
+        // #endregion
 
         Player_UpdateCamAndSeqModes(play, this);
 
@@ -12852,8 +13113,8 @@ void Player_DrawGameplay(PlayState* play, Player* this, s32 lod, Gfx* cullDList,
 
             gSPMatrix(POLY_XLU_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
             gSPSegment(POLY_XLU_DISP++, 0x08,
-                       Gfx_TwoTexScroll(play->state.gfxCtx, 0, 0, 0, 16, 32, 1, 0, (play->gameplayFrames * -15) % 128,
-                                        16, 32));
+                       Gfx_TwoTexScrollEx(play->state.gfxCtx, 0, 0, 0, 16, 32, 1, 0, (play->gameplayFrames * -15) % 128,
+                                          16, 32, 0, 0, 0, -15));
             gDPSetPrimColor(POLY_XLU_DISP++, 0x80, 0x80, 255, 255, 255, D_8085486C);
             gDPSetEnvColor(POLY_XLU_DISP++, 120, 90, 30, 128);
             gSPDisplayList(POLY_XLU_DISP++, gHoverBootsCircleDL);
@@ -12912,15 +13173,13 @@ void Player_Draw(Actor* thisx, PlayState* play2) {
         Gfx_SetupDL_25Xlu(play->state.gfxCtx);
 
         if (this->invincibilityTimer > 0) {
-            f32 invMult = CVarGetFloat(CVAR_ENHANCEMENT("InvincibilityTimerMult"), 1.0f);
-            this->damageFlickerAnimCounter +=
-                CLAMP(50 * invMult - this->invincibilityTimer * invMult, 8 * invMult, 40 * invMult);
+            this->damageFlickerAnimCounter += CLAMP(50 - this->invincibilityTimer, 8, 40);
             POLY_OPA_DISP = Gfx_SetFog2(POLY_OPA_DISP, 255, 0, 0, 0, 0,
                                         4000 - (s32)(Math_CosS(this->damageFlickerAnimCounter * 256) * 2000.0f));
         } else if (this->slimeTimer != 0) {
             this->damageFlickerAnimCounter += 5;
-            POLY_OPA_DISP = Gfx_SetFog2(POLY_OPA_DISP, 105 + this->slimeTimer / 4, 105 + this->slimeTimer / 4,
-                                        48 + this->slimeTimer / 7, 0, 0,
+            POLY_OPA_DISP = Gfx_SetFog2(POLY_OPA_DISP, 105 + (s32)PLAYER_SLIME_STRENGTH(this) / 4, 105 + (s32)PLAYER_SLIME_STRENGTH(this) / 4,
+                                        48 + (s32)PLAYER_SLIME_STRENGTH(this) / 7, 0, 0,
                                         4500 - (s32)(Math_CosS(this->damageFlickerAnimCounter * 256) * 1500.0f));
         }
         func_8002EBCC(&this->actor, play, 0);
@@ -12974,8 +13233,8 @@ void Player_Draw(Actor* thisx, PlayState* play2) {
             f32 scale = (this->av1.actionVar1 >> 1) * 22.0f;
 
             gSPSegment(POLY_XLU_DISP++, 0x08,
-                       Gfx_TwoTexScroll(play->state.gfxCtx, 0, 0, (0 - play->gameplayFrames) % 128, 32, 32, 1, 0,
-                                        (play->gameplayFrames * -2) % 128, 32, 32));
+                       Gfx_TwoTexScrollEx(play->state.gfxCtx, 0, 0, (0 - play->gameplayFrames) % 128, 32, 32, 1, 0,
+                                          (play->gameplayFrames * -2) % 128, 32, 32, 0, -1, 0, -2));
 
             Matrix_Scale(scale, scale, scale, MTXMODE_APPLY);
             gSPMatrix(POLY_XLU_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
@@ -13023,16 +13282,33 @@ s16 func_8084ABD8(PlayState* play, Player* this, s32 arg2, s16 arg3) {
     s8 invertYAxisMulti = CVarGetInteger(CVAR_SETTING("Controls.InvertAimingYAxis"), 1) ? 1 : -1;
     f32 xAxisMulti = CVarGetFloat(CVAR_SETTING("FirstPersonCameraSensitivity.X"), 1.0f);
     f32 yAxisMulti = CVarGetFloat(CVAR_SETTING("FirstPersonCameraSensitivity.Y"), 1.0f);
+    // Third-Person Aiming: left stick strafes, right stick aims (same sensitivity and axis settings as first person)
+    u8 thirdPersonAim = Player_IsThirdPersonAiming(play, this);
+    u8 moveInFirstPerson = CVarGetInteger(CVAR_SETTING("MoveInFirstPerson"), 0) || thirdPersonAim;
+    u8 rightStickAim = CVarGetInteger(CVAR_SETTING("Controls.RightStickAim"), 0) || thirdPersonAim;
+
+    // Gradual Aim Speed: ease into full speed while a direction is held, so tapping a key makes a small adjustment
+    static StickRamp sAimRamps[4];
+    f32 leftRampX = 1.0f;
+    f32 leftRampY = 1.0f;
+    f32 rightRampX = 1.0f;
+    f32 rightRampY = 1.0f;
+    if (CVarGetInteger(CVAR_SETTING("Controls.GradualAimSpeed"), 0)) {
+        leftRampX = PadUtils_UpdateStickRamp(&sAimRamps[0], sControlInput->rel.stick_x, play->state.frames);
+        leftRampY = PadUtils_UpdateStickRamp(&sAimRamps[1], sControlInput->rel.stick_y, play->state.frames);
+        rightRampX = PadUtils_UpdateStickRamp(&sAimRamps[2], sControlInput->rel.right_stick_x, play->state.frames);
+        rightRampY = PadUtils_UpdateStickRamp(&sAimRamps[3], sControlInput->rel.right_stick_y, play->state.frames);
+    }
 
     GameInteractor_ExecuteOnPlayerFirstPersonControl(this);
 
     if (!func_8002DD78(this) && !func_808334B4(this) && (arg2 == 0)) { // First person without weapon
         // Y Axis
-        if (!CVarGetInteger(CVAR_SETTING("MoveInFirstPerson"), 0)) {
-            temp2 += sControlInput->rel.stick_y * 240.0f * invertYAxisMulti * yAxisMulti;
+        if (!moveInFirstPerson) {
+            temp2 += sControlInput->rel.stick_y * 240.0f * invertYAxisMulti * yAxisMulti * leftRampY;
         }
-        if (CVarGetInteger(CVAR_SETTING("Controls.RightStickAim"), 0)) {
-            temp2 += sControlInput->rel.right_stick_y * 240.0f * invertYAxisMulti * yAxisMulti;
+        if (rightStickAim) {
+            temp2 += sControlInput->rel.right_stick_y * 240.0f * invertYAxisMulti * yAxisMulti * rightRampY;
         }
         if (fabsf(sControlInput->cur.gyro_x) > 0.01f) {
             temp2 += (-sControlInput->cur.gyro_x) * 750.0f;
@@ -13046,11 +13322,11 @@ s16 func_8084ABD8(PlayState* play, Player* this, s32 arg2, s16 arg3) {
 
         // X Axis
         temp2 = 0;
-        if (!CVarGetInteger(CVAR_SETTING("MoveInFirstPerson"), 0)) {
-            temp2 += sControlInput->rel.stick_x * -16.0f * invertXAxisMulti * xAxisMulti;
+        if (!moveInFirstPerson) {
+            temp2 += sControlInput->rel.stick_x * -16.0f * invertXAxisMulti * xAxisMulti * leftRampX;
         }
-        if (CVarGetInteger(CVAR_SETTING("Controls.RightStickAim"), 0)) {
-            temp2 += sControlInput->rel.right_stick_x * -16.0f * invertXAxisMulti * xAxisMulti;
+        if (rightStickAim) {
+            temp2 += sControlInput->rel.right_stick_x * -16.0f * invertXAxisMulti * xAxisMulti * rightRampX;
         }
         if (fabsf(sControlInput->cur.gyro_y) > 0.01f) {
             temp2 += (sControlInput->cur.gyro_y) * 750.0f * invertXAxisMulti;
@@ -13061,15 +13337,15 @@ s16 func_8084ABD8(PlayState* play, Player* this, s32 arg2, s16 arg3) {
         // Y Axis
         temp1 = (this->stateFlags1 & PLAYER_STATE1_ON_HORSE) ? 3500 : 14000;
 
-        if (!CVarGetInteger(CVAR_SETTING("MoveInFirstPerson"), 0)) {
+        if (!moveInFirstPerson) {
             temp3 += ((sControlInput->rel.stick_y >= 0) ? 1 : -1) *
                      (s32)((1.0f - Math_CosS(sControlInput->rel.stick_y * 200)) * 1500.0f) * invertYAxisMulti *
-                     yAxisMulti;
+                     yAxisMulti * leftRampY;
         }
-        if (CVarGetInteger(CVAR_SETTING("Controls.RightStickAim"), 0)) {
+        if (rightStickAim) {
             temp3 += ((sControlInput->rel.right_stick_y >= 0) ? 1 : -1) *
                      (s32)((1.0f - Math_CosS(sControlInput->rel.right_stick_y * 200)) * 1500.0f) * invertYAxisMulti *
-                     yAxisMulti;
+                     yAxisMulti * rightRampY;
         }
         if (fabsf(sControlInput->cur.gyro_x) > 0.01f) {
             temp3 += (-sControlInput->cur.gyro_x) * 750.0f;
@@ -13081,28 +13357,35 @@ s16 func_8084ABD8(PlayState* play, Player* this, s32 arg2, s16 arg3) {
         temp1 = 19114;
         temp2 = this->actor.focus.rot.y - this->actor.shape.rot.y;
         temp3 = 0;
-        if (!CVarGetInteger(CVAR_SETTING("MoveInFirstPerson"), 0)) {
+        if (!moveInFirstPerson) {
             temp3 = ((sControlInput->rel.stick_x >= 0) ? 1 : -1) *
                     (s32)((1.0f - Math_CosS(sControlInput->rel.stick_x * 200)) * -1500.0f) * invertXAxisMulti *
-                    xAxisMulti;
+                    xAxisMulti * leftRampX;
         }
-        if (CVarGetInteger(CVAR_SETTING("Controls.RightStickAim"), 0)) {
+        if (rightStickAim) {
             temp3 += ((sControlInput->rel.right_stick_x >= 0) ? 1 : -1) *
                      (s32)((1.0f - Math_CosS(sControlInput->rel.right_stick_x * 200)) * -1500.0f) * invertXAxisMulti *
-                     xAxisMulti;
+                     xAxisMulti * rightRampX;
         }
         if (fabsf(sControlInput->cur.gyro_y) > 0.01f) {
             temp3 += (sControlInput->cur.gyro_y) * 750.0f * invertXAxisMulti;
         }
-        temp2 += temp3;
-        this->actor.focus.rot.y = CLAMP(temp2, -temp1, temp1) + this->actor.shape.rot.y;
+        if (thirdPersonAim) {
+            // Like strafing at a lock-on target, but Link turns with the aim instead of facing a target
+            this->parallelYaw += temp3;
+            this->actor.shape.rot.y += temp3;
+            this->actor.focus.rot.y = this->actor.shape.rot.y;
+        } else {
+            temp2 += temp3;
+            this->actor.focus.rot.y = CLAMP(temp2, -temp1, temp1) + this->actor.shape.rot.y;
+        }
     }
 
-    if (CVarGetInteger(CVAR_SETTING("MoveInFirstPerson"), 0)) {
+    if (moveInFirstPerson && !thirdPersonAim) { // Third-Person Aiming moves with the Z-parallel strafe instead
         f32 movementSpeed = LINK_IS_ADULT ? 9.0f : 8.25f;
 
         if (this->slimeTimer != 0) {
-            movementSpeed *= (0.8f - ((f32)this->slimeTimer / 3000.0f));
+            movementSpeed *= (0.8f - (PLAYER_SLIME_STRENGTH(this) / 3000.0f));
         }
         if (CVarGetInteger(CVAR_ENHANCEMENT("MMBunnyHood"), BUNNY_HOOD_VANILLA) != BUNNY_HOOD_VANILLA &&
             this->currentMask == PLAYER_MASK_BUNNY) {
@@ -13228,7 +13511,8 @@ void func_8084B000(Player* this) {
     f32 phi_f14;
     f32 yDistToWater;
 
-    phi_f14 = -8.0f;
+    // Enhanced Iron Boots sink faster (vanilla terminal speed is -5).
+    phi_f14 = Player_HasEnhancedIronBoots(this) ? -8.0f : -5.0f;
 
     phi_f16 = this->ageProperties->unk_28;
     if (this->actor.velocity.y < 0.0f) {
@@ -13243,7 +13527,8 @@ void func_8084B000(Player* this) {
         }
         phi_f18 = -0.1f - phi_f16;
     } else {
-        if (!(this->stateFlags1 & PLAYER_STATE1_DEAD) && (this->currentBoots == PLAYER_BOOTS_IRON)) {
+        if (!(this->stateFlags1 & PLAYER_STATE1_DEAD) && (this->currentBoots == PLAYER_BOOTS_IRON) &&
+            (Player_HasEnhancedIronBoots(this) || (this->actor.velocity.y >= -3.0f))) {
             phi_f18 = -0.2f;
         } else {
             phi_f14 = 2.0f;
@@ -14787,7 +15072,7 @@ void Player_Action_8084E6D4(Player* this, PlayState* play) {
                 } else {
                     this->actor.colChkInfo.damage = 0;
                     func_80837C0C(play, this, PLAYER_HIT_RESPONSE_ICE_TRAP, 0.0f, 0.0f, 0,
-                                  20 * CVarGetFloat(CVAR_ENHANCEMENT("InvincibilityTimerMult"), 1.0f));
+                                  20);
                 }
                 return;
             }
@@ -15135,7 +15420,12 @@ void Player_Action_8084F308(Player* this, PlayState* play) {
     this->stateFlags2 |= PLAYER_STATE2_DISABLE_ROTATION_Z_TARGET | PLAYER_STATE2_DISABLE_ROTATION_ALWAYS;
 
     if (LinkAnimation_Update(play, &this->skelAnime)) {
-        if (this->actor.parent != NULL &&
+        if (this->actor.parent != NULL && this->actor.parent->id == ACTOR_EN_RR &&
+            (this->actor.parent->params & 0x7) == 0x1) {
+            // Rupee-Like (Like-Like params: drain, rupee): held upright in its opening. The usual grabbed struggle;
+            // the Rupee-Like ties the arms down after this (EnRrRupee_TieArms).
+            Player_AnimPlayLoop(play, this, &gPlayerAnim_link_normal_re_dead_attack_wait);
+        } else if (this->actor.parent != NULL &&
             (this->actor.parent->id == ACTOR_EN_RR || this->actor.parent->id == ACTOR_BOSS_MO)) {
             Player_AnimPlayLoop(play, this, &gPlayerAnim_link_normal_hang_up_down);
         } else {
@@ -15547,7 +15837,7 @@ void Player_Action_808502D0(Player* this, PlayState* play) {
         func_8084285C(this, 0.0f, sp44->unk_0C, sp44->unk_0D);
 
         if ((this->stateFlags2 & PLAYER_STATE2_SWORD_LUNGE) &&
-            (this->heldItemAction != PLAYER_IA_HAMMER || Player_GetStrength() == PLAYER_STR_GOLD_G) &&
+            (this->heldItemAction != PLAYER_IA_HAMMER || Player_HasEnhancedGoldGauntlets()) &&
             LinkAnimation_OnFrame(&this->skelAnime, 0.0f)) {
             this->linearVelocity = 15.0f;
             this->stateFlags2 &= ~PLAYER_STATE2_SWORD_LUNGE;
@@ -15716,9 +16006,28 @@ static AnimSfxEntry D_80854A8C[][2] = {
 
 void Player_Action_808507F4(Player* this, PlayState* play) {
     u8 isFastFarores = CVarGetInteger(CVAR_ENHANCEMENT("FastFarores"), 0) && this->itemAction == PLAYER_IA_FARORES_WIND;
+    // Set by func_8083AF44 at cast time; checked against the spell index so toggling mid-cast is harmless
+    u8 isFastDins = CVarGetInteger(CVAR_ENHANCEMENT("FasterDins"), 0) && (this->itemAction == PLAYER_IA_DINS_FIRE) &&
+                    !(this->stateFlags1 & PLAYER_STATE1_IN_CUTSCENE);
+    u8 isFastDinsRecovering = false;
+
+    if (isFastDins && (this->fastDinsRecoveryTimer > 0)) {
+        if (this->fastDinsRecoveryTimer < 255) {
+            this->fastDinsRecoveryTimer++;
+        }
+        if (this->fastDinsRecoveryTimer > PLAYER_FAST_DINS_FULL_RANGE_FRAMES) {
+            // The fire has reached full range: recover 25% faster from here
+            isFastDinsRecovering = true;
+            if (this->skelAnime.playSpeed == PLAYER_FAST_DINS_ANIM_SPEED) {
+                this->skelAnime.playSpeed = PLAYER_FAST_DINS_RECOVERY_SPEED;
+            }
+        }
+    }
+
     if (LinkAnimation_Update(play, &this->skelAnime)) {
         if (this->av1.actionVar1 < 0) {
-            if ((this->itemAction == PLAYER_IA_NAYRUS_LOVE) || isFastFarores ||
+            // Faster Din's doesn't wait for the fire to burn out (its Destroy resets the magic state)
+            if ((this->itemAction == PLAYER_IA_NAYRUS_LOVE) || isFastFarores || isFastDins ||
                 (gSaveContext.magicState == MAGIC_STATE_IDLE)) {
                 func_80839FFC(this, play);
                 func_8005B1A4(Play_GetCamera(play, 0));
@@ -15737,8 +16046,16 @@ void Player_Action_808507F4(Player* this, PlayState* play) {
                     Magic_Reset(play);
                 }
             } else {
+                if (isFastDins) {
+                    Player_ReleaseFastDins(this); // in case the slam frame was skipped
+                    if (this->fastDinsRecoveryTimer == 0) {
+                        this->fastDinsRecoveryTimer = 1;
+                    }
+                }
                 LinkAnimation_PlayLoopSetSpeed(play, &this->skelAnime, D_80854A64[this->av1.actionVar1],
-                                               0.83f * (isFastFarores ? 2 : 1));
+                                               isFastDins ? (isFastDinsRecovering ? PLAYER_FAST_DINS_RECOVERY_SPEED
+                                                                                  : PLAYER_FAST_DINS_ANIM_SPEED)
+                                                          : 0.83f * (isFastFarores ? 2 : 1));
 
                 if (this->av1.actionVar1 == 0) {
                     this->av2.actionVar2 = -10;
@@ -15771,12 +16088,21 @@ void Player_Action_808507F4(Player* this, PlayState* play) {
                 Player_ProcessAnimSfxList(this, D_80854A80);
             } else if (this->av2.actionVar2 == 1) {
                 Player_ProcessAnimSfxList(this, D_80854A8C[this->av1.actionVar1]);
-                if ((this->av1.actionVar1 == 2) && LinkAnimation_OnFrame(&this->skelAnime, 30.0f)) {
+                if (isFastDins && LinkAnimation_OnFrame(&this->skelAnime, 20.0f)) {
+                    Player_ReleaseFastDins(this); // the slam lands
+                    this->fastDinsRecoveryTimer = 1;
+                }
+                if ((this->av1.actionVar1 == 2) && !isFastDins && LinkAnimation_OnFrame(&this->skelAnime, 30.0f)) {
                     this->stateFlags1 &= ~(PLAYER_STATE1_IN_ITEM_CS | PLAYER_STATE1_IN_CUTSCENE);
                 }
-            } else if ((isFastFarores ? 10 : D_80854A7C[this->av1.actionVar1]) < this->av2.actionVar2++) {
+            } else if ((isFastFarores
+                            ? 10
+                            : (isFastDins ? (isFastDinsRecovering ? 2 : 3) : D_80854A7C[this->av1.actionVar1])) <
+                       this->av2.actionVar2++) {
                 LinkAnimation_PlayOnceSetSpeed(play, &this->skelAnime, D_80854A70[this->av1.actionVar1],
-                                               0.83f * (isFastFarores ? 2 : 1));
+                                               isFastDins ? (isFastDinsRecovering ? PLAYER_FAST_DINS_RECOVERY_SPEED
+                                                                                  : PLAYER_FAST_DINS_ANIM_SPEED)
+                                                          : 0.83f * (isFastFarores ? 2 : 1));
                 this->yaw = this->actor.shape.rot.y;
                 this->av1.actionVar1 = -1;
             }

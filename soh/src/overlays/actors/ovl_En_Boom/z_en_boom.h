@@ -25,6 +25,13 @@ typedef struct EnBoom {
                  u8 currentTargetIndex;
                  Actor* grabbedActors[5];
                  u8 grabCount;
+                 // Wind Waker (d_a_boomerang) flight state
+                 u8 launched;     // first flight frame has set the launch heading
+                 u8 justHit;      // hit a target last frame: swerve off the next one (mJustHit)
+                 u8 freeFlyOut;   // thrown with no targets: fly out to freeFlyPos, then come back (mFreeFlyOut)
+                 u8 thirdPerson;  // thrown at a Z-target: home in hard instead of curving (mThirdPerson)
+                 u8 firstLeg;     // still on the way to the first target: steer like vanilla OoT
+                 Vec3f freeFlyPos; // end of the throw line for a free throw (mTargetPos)
 } EnBoom; // size = 0x01FC
 
 #endif

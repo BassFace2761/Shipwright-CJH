@@ -72,6 +72,7 @@
 #include "Enhancements/item-tables/ItemTableManager.h"
 #include "soh/SohGui/SohGui.hpp"
 #include "soh/SohGui/ImGuiUtils.h"
+#include "soh/Notification/Notification.h"
 #include "ActorDB.h"
 #include "SaveManager.h"
 #include "soh/Network/CrowdControl/CrowdControl.h"
@@ -768,6 +769,10 @@ extern "C" void VanillaItemTable_Init() {
         GET_ITEM(ITEM_BULLET_BAG_50,    OBJECT_GI_DEKUPOUCH,     GID_BULLET_BAG_50,    0x6C, 0x80, CHEST_ANIM_LONG,  ITEM_CATEGORY_LESSER,          MOD_NONE, GI_BULLET_BAG_50),
         GET_ITEM_NONE,
         GET_ITEM_NONE,
+        // Items that can be reclaimed from a Like-Like. They have no vanilla get-item text, so they use custom text.
+        GET_ITEM(ITEM_SWORD_MASTER,     OBJECT_TOKI_OBJECTS,     GID_SWORD_MASTER,     TEXT_GET_MASTER_SWORD_RECLAIMED, 0x80, CHEST_ANIM_LONG, ITEM_CATEGORY_LESSER, MOD_NONE, GI_SWORD_MASTER),
+        GET_ITEM(ITEM_TUNIC_KOKIRI,     OBJECT_GI_CLOTHES,       GID_TUNIC_KOKIRI,     TEXT_GET_KOKIRI_TUNIC_RECLAIMED, 0x80, CHEST_ANIM_LONG, ITEM_CATEGORY_LESSER, MOD_NONE, GI_TUNIC_KOKIRI),
+        GET_ITEM(ITEM_BOOTS_KOKIRI,     OBJECT_GI_BOOTS_2,       GID_BOOTS_KOKIRI,     TEXT_GET_KOKIRI_BOOTS_RECLAIMED, 0x80, CHEST_ANIM_LONG, ITEM_CATEGORY_LESSER, MOD_NONE, GI_BOOTS_KOKIRI),
         GET_ITEM_NONE // GI_MAX - if you need to add to this table insert it before this entry.
         // clang-format on
     };
@@ -1506,7 +1511,10 @@ extern "C" void Graph_StartFrame() {
 #endif
 }
 
-void RunCommands(Gfx* Commands, const std::vector<std::unordered_map<Mtx*, MtxF>>& mtx_replacements) {
+extern "C" uint32_t Ship_GetInterpolationFrameCount();
+
+void RunCommands(Gfx* Commands, const std::vector<std::unordered_map<Mtx*, MtxF>>& mtx_replacements,
+                 const std::vector<float>& steps) {
     auto wnd = std::dynamic_pointer_cast<Fast::Fast3dWindow>(OTRGlobals::Instance->context->GetWindow());
 
     if (wnd == nullptr) {
@@ -1516,11 +1524,24 @@ void RunCommands(Gfx* Commands, const std::vector<std::unordered_map<Mtx*, MtxF>
     // Process window events for resize, mouse, keyboard events
     wnd->HandleEvents();
 
+    auto intp = wnd->GetInterpreterWeak().lock().get();
+    // Scrolling textures (Gfx_TexScrollEx and friends) bake one tile size per interpolated frame;
+    // pick the one closest to this run's step, since the run count per game frame can differ from it
+    // (frame rates that aren't a multiple of 20, or game update rates other than 20 fps)
+    const int texScrollFrames = std::max(1, (int)Ship_GetInterpolationFrameCount());
+
     UIWidgets::Colors themeColor =
         static_cast<UIWidgets::Colors>(CVarGetInteger(CVAR_SETTING("Menu.Theme"), UIWidgets::Colors::LightBlue));
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive, UIWidgets::ColorValues.at(themeColor));
-    for (const auto& m : mtx_replacements) {
-        wnd->DrawAndRunGraphicsCommands(Commands, m);
+    for (size_t i = 0; i < mtx_replacements.size(); i++) {
+        const float interpolationStep = i < steps.size() ? steps[i] : 1.0f;
+        // Ribbon vertices are shared by every frame of a tick: re-blend them before each run.
+        FrameInterpolation_UpdateRibbonHeads(interpolationStep);
+        // Skinned vertices are shared by every displayed frame, so blend them before each run
+        FrameInterpolation_UpdateSkinnedVertices(interpolationStep);
+        intp->mInterpolationIndex =
+            std::clamp((int)ceilf(interpolationStep * texScrollFrames - 0.001f) - 1, 0, texScrollFrames - 1);
+        wnd->DrawAndRunGraphicsCommands(Commands, mtx_replacements[i]);
     }
     ImGui::PopStyleColor();
 }
@@ -1534,6 +1555,9 @@ extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
 
     audio.cv_to_thread.notify_one();
     std::vector<std::unordered_map<Mtx*, MtxF>> mtx_replacements;
+    // Interpolation step of each entry in mtx_replacements (1.0 for the real game frame), used to blend
+    // CPU-built vertices (weapon trails, skinned limbs) that matrix interpolation can't reach
+    std::vector<float> interpolation_steps;
     int target_fps = OTRGlobals::Instance->GetInterpolationFPS();
     static int last_fps;
     static int last_update_rate;
@@ -1557,8 +1581,10 @@ extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
         time += original_fps;
         if (time != next_original_frame) {
             mtx_replacements.push_back(FrameInterpolation_Interpolate((float)time / next_original_frame));
+            interpolation_steps.push_back((float)time / next_original_frame);
         } else {
             mtx_replacements.emplace_back();
+            interpolation_steps.push_back(1.0f);
         }
     }
 
@@ -1572,9 +1598,11 @@ extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
     if (GfxDebuggerIsDebugging()) {
         mtx_replacements.clear();
         mtx_replacements.emplace_back();
+        interpolation_steps.clear();
+        interpolation_steps.push_back(1.0f);
     }
 
-    RunCommands(commands, mtx_replacements);
+    RunCommands(commands, mtx_replacements, interpolation_steps);
 
     last_fps = fps;
     last_update_rate = R_UPDATE_RATE;
@@ -2255,6 +2283,35 @@ CustomMessage Randomizer_GetCustomGetItemMessage(Player* player) {
     return getItemText;
 }
 
+// Like-Like (En_Rr) steal text: the actor passes the stolen item's name here right before it opens
+// TEXT_LIKE_LIKE_ATE_ITEM, and CustomMessage_RetrieveIfExists swaps it into the message.
+static std::string sEnRrStolenItemName;
+
+extern "C" void EnRr_SetDynamicStealMessage(const char* itemName) {
+    sEnRrStolenItemName = (itemName != nullptr) ? itemName : "";
+}
+
+extern "C" void EnRr_SetKnifeBrokeMessage(void) {
+    // Static text; nothing to fill in. Kept so the actor's call site stays the same.
+}
+
+// Like-Like steal banner, shown through SoH's notification system instead of a textbox so play isn't paused.
+// Reads like the remake: "Your <item> was swiped." with the item's icon.
+// suffix: e.g. "was swiped.", "were swiped." (plural items like boots), "broke!". Null means "was swiped.".
+extern "C" void EnRr_NotifySteal(const char* itemName, u8 itemId, const char* suffix) {
+    Notification::Emit({
+        .itemIcon = (itemId != ITEM_NONE) ? GetTextureForItemId(itemId) : nullptr,
+        .prefix = "Your",
+        .prefixColor = ImVec4(1.0f, 1.0f, 1.0f, 1.0f),
+        .message = (itemName != nullptr) ? itemName : "",
+        .messageColor = ImVec4(1.0f, 0.35f, 0.35f, 1.0f),
+        .suffix = (suffix != nullptr) ? suffix : "was swiped.",
+        .suffixColor = ImVec4(1.0f, 1.0f, 1.0f, 1.0f),
+        .remainingTime = 6.0f,
+        .mute = true,
+    });
+}
+
 extern "C" int CustomMessage_RetrieveIfExists(PlayState* play) {
     MessageContext* msgCtx = &play->msgCtx;
     uint16_t textId = msgCtx->textId;
@@ -2756,6 +2813,16 @@ extern "C" int CustomMessage_RetrieveIfExists(PlayState* play) {
         messageEntry = CustomMessageManager::Instance->RetrieveMessage(customMessageTableID, TEXT_MARKET_GUARD_NIGHT,
                                                                        MF_FORMATTED);
     }
+    if (textId == TEXT_GET_MASTER_SWORD_RECLAIMED || textId == TEXT_GET_KOKIRI_TUNIC_RECLAIMED ||
+        textId == TEXT_GET_KOKIRI_BOOTS_RECLAIMED) {
+        messageEntry = CustomMessageManager::Instance->RetrieveMessage(customMessageTableID, textId, MF_FORMATTED);
+    }
+    if (textId == TEXT_LIKE_LIKE_ATE_ITEM) {
+        messageEntry = CustomMessageManager::Instance->RetrieveMessage(customMessageTableID, textId, MF_FORMATTED);
+        messageEntry.Replace("[[item]]", std::string(sEnRrStolenItemName));
+    } else if (textId == TEXT_LIKE_LIKE_KNIFE_BROKE) {
+        messageEntry = CustomMessageManager::Instance->RetrieveMessage(customMessageTableID, textId, MF_FORMATTED);
+    }
     if (textId == TEXT_FISHERMAN_LEAVE && CVarGetInteger(CVAR_ENHANCEMENT("QuitFishingAtDoor"), 0)) {
         messageEntry =
             CustomMessageManager::Instance->RetrieveMessage(customMessageTableID, TEXT_FISHERMAN_LEAVE, MF_FORMATTED);
@@ -2900,4 +2967,13 @@ bool SoH_HandleConfigDrop(char* filePath) {
 
 extern "C" void CheckTracker_RecalculateAvailableChecks() {
     CheckTracker::RecalculateAvailableChecks();
+}
+
+extern "C" uint32_t Ship_GetInterpolationFPS() {
+    return OTRGlobals::Instance->GetInterpolationFPS();
+}
+
+// Number of interpolated frames
+extern "C" uint32_t Ship_GetInterpolationFrameCount() {
+    return ceil((float)Ship_GetInterpolationFPS() / 20.0f);
 }

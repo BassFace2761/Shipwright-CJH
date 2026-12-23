@@ -339,7 +339,10 @@ void EnEiyer_AppearFromGround(EnEiyer* this, PlayState* play) {
 void EnEiyer_CheckPlayerCollision(EnEiyer* this, PlayState* play) {
     if (this->collider.base.ocFlags2 & OC2_HIT_PLAYER) {
         this->collider.base.ocFlags2 &= ~OC2_HIT_PLAYER;
-        EnEiyer_SetupAmbush(this, play);
+        // Don't spring the ambush while Link is swallowed by a Like-Like
+        if (!GET_PLAYER(play)->swallowed) {
+            EnEiyer_SetupAmbush(this, play);
+        }
     }
 }
 
@@ -446,7 +449,9 @@ void EnEiyer_Glide(EnEiyer* this, PlayState* play) {
         }
     }
 
-    if (this->timer == 0 && this->actor.yDistToPlayer < 0.0f && this->actor.xzDistToPlayer < 120.0f) {
+    // Keep gliding instead of diving while Link is swallowed by a Like-Like
+    if (this->timer == 0 && this->actor.yDistToPlayer < 0.0f && this->actor.xzDistToPlayer < 120.0f &&
+        !GET_PLAYER(play)->swallowed) {
         EnEiyer_SetupStartAttack(this);
     }
 

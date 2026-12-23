@@ -70,6 +70,19 @@ typedef enum {
     BONK_DAMAGE_OHKO,
 } BonkDamage;
 
+// Length of the invincibility frames Link gets after taking damage, relative to vanilla.
+typedef enum {
+    INVINCIBILITY_TIMER_NONE,
+    INVINCIBILITY_TIMER_QUARTER,
+    INVINCIBILITY_TIMER_THIRD,
+    INVINCIBILITY_TIMER_HALF,
+    INVINCIBILITY_TIMER_TWO_THIRDS,
+    INVINCIBILITY_TIMER_VANILLA,
+    INVINCIBILITY_TIMER_DOUBLE,
+    INVINCIBILITY_TIMER_TRIPLE,
+    INVINCIBILITY_TIMER_INFINITE,
+} InvincibilityTimerSetting;
+
 typedef enum {
     DAMAGE_VANILLA,
     DAMAGE_DOUBLE,

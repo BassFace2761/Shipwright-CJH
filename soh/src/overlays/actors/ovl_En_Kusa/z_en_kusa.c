@@ -233,6 +233,9 @@ void EnKusa_InitCollider(Actor* thisx, PlayState* play) {
 
     Collider_InitCylinder(play, &this->collider);
     Collider_SetCylinder(play, &this->collider, &this->actor, &sCylinderInit);
+    // Faster Din's Fire burns bushes. The flag is always set and the hit is ignored below when the option is off, so
+    // toggling it doesn't need a room reload.
+    this->collider.info.bumper.dmgFlags |= DMG_MAGIC_FIRE;
     Collider_UpdateCylinder(&this->actor, &this->collider);
 }
 
@@ -313,8 +316,23 @@ void EnKusa_Main(EnKusa* this, PlayState* play) {
     if (Actor_HasParent(&this->actor, play)) {
         EnKusa_SetupLiftedUp(this);
         SoundSource_PlaySfxAtFixedWorldPos(play, &this->actor.world.pos, 20, NA_SE_PL_PULL_UP_PLANT);
+    } else if ((this->collider.base.acFlags & AC_HIT) && (this->collider.info.acHitInfo != NULL) &&
+               (this->collider.info.acHitInfo->toucher.dmgFlags & DMG_MAGIC_FIRE) &&
+               !CVarGetInteger(CVAR_ENHANCEMENT("FasterDins"), 0)) {
+        this->collider.base.acFlags &= ~AC_HIT; // vanilla: Din's Fire doesn't cut bushes
     } else if (this->collider.base.acFlags & AC_HIT && gPlayState->csCtx.state == 0) {
         this->collider.base.acFlags &= ~AC_HIT;
+        if ((this->collider.info.acHitInfo != NULL) &&
+            (this->collider.info.acHitInfo->toucher.dmgFlags & DMG_MAGIC_FIRE)) {
+            // Burned by Din's Fire: a puff of flame where the bush was
+            static Vec3f flameVel = { 0.0f, 1.5f, 0.0f };
+            static Vec3f flameAccel = { 0.0f, 0.3f, 0.0f };
+            Vec3f flamePos = this->actor.world.pos;
+
+            flamePos.y += 15.0f;
+            EffectSsDeadDb_Spawn(play, &flamePos, &flameVel, &flameAccel, 120, 6, 255, 255, 100, 255, 255, 60, 0, 1, 9,
+                                 false);
+        }
         EnKusa_SpawnFragments(this, play);
         EnKusa_DropCollectible(this, play);
         SoundSource_PlaySfxAtFixedWorldPos(play, &this->actor.world.pos, 20, NA_SE_EV_PLANT_BROKEN);

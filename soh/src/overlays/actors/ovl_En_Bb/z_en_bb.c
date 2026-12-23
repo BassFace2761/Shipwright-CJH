@@ -582,7 +582,7 @@ void EnBb_Blue(EnBb* this, PlayState* play) {
             this->actor.speedXZ = 0.0f;
             if (this->charge && (this->targetActor == NULL)) {
                 this->vMoveAngleY = this->actor.world.rot.y;
-                if (this->actor.xzDistToPlayer < 200.0f) {
+                if ((this->actor.xzDistToPlayer < 200.0f) && !GET_PLAYER(play)->swallowed) {
                     Animation_PlayLoop(&this->skelAnime, &object_Bb_Anim_000184);
                     this->vMoveAngleY = this->actor.yawTowardsPlayer;
                 }
@@ -596,7 +596,9 @@ void EnBb_Blue(EnBb* this, PlayState* play) {
                 this->vMoveAngleY = Math_SinF(this->bobPhase) * 65535.0f;
             }
         }
-        if ((this->actor.xzDistToPlayer < 150.0f) && (this->actionState != BBBLUE_NORMAL)) {
+        // Blue Bubbles keep wandering instead of homing in while Link is swallowed by a Like-Like
+        if (GET_PLAYER(play)->swallowed) {
+        } else if ((this->actor.xzDistToPlayer < 150.0f) && (this->actionState != BBBLUE_NORMAL)) {
             if (!this->charge) {
                 Animation_PlayLoop(&this->skelAnime, &object_Bb_Anim_000184);
                 this->maxSpeed = (Rand_ZeroOne() * 1.5f) + 6.0f;
@@ -791,8 +793,9 @@ void EnBb_Red(EnBb* this, PlayState* play) {
     yawDiff = this->actor.yawTowardsPlayer - this->actor.shape.rot.y;
     switch (this->actionState) {
         case BBRED_WAIT:
+            // Red Bubbles stay in their lava while Link is swallowed by a Like-Like
             if ((Actor_WorldDistXYZToActor(&this->actor, &player->actor) <= 250.0f) && (ABS(yawDiff) <= 0x4000) &&
-                (this->timer == 0)) {
+                (this->timer == 0) && !player->swallowed) {
                 this->actor.speedXZ = 5.0f;
                 this->actor.gravity = -1.0f;
                 this->actor.velocity.y = 18.0f;
@@ -1329,11 +1332,11 @@ void EnBb_Draw(Actor* thisx, PlayState* play) {
         if (this->actor.params != ENBB_WHITE) {
             Gfx_SetupDL_25Xlu(play->state.gfxCtx);
             gSPSegment(POLY_XLU_DISP++, 0x08,
-                       Gfx_TwoTexScroll(play->state.gfxCtx, 0, 0, 0, 0x20, 0x40, 1, 0,
-                                        ((play->gameplayFrames + (this->flameScrollMod * 10)) *
-                                         (-20 - (this->flameScrollMod * -2))) %
-                                            0x200,
-                                        0x20, 0x80));
+                       Gfx_TwoTexScrollEx(play->state.gfxCtx, 0, 0, 0, 0x20, 0x40, 1, 0,
+                                          ((play->gameplayFrames + (this->flameScrollMod * 10)) *
+                                           (-20 - (this->flameScrollMod * -2))) %
+                                              0x200,
+                                          0x20, 0x80, 0, 0, 0, (-20 - (this->flameScrollMod * -2))));
             gDPSetPrimColor(POLY_XLU_DISP++, 0x80, 0x80, 255, 255, this->flamePrimBlue, this->flamePrimAlpha);
             gDPSetEnvColor(POLY_XLU_DISP++, this->flameEnvColor.r, this->flameEnvColor.g, this->flameEnvColor.b, 0);
             Matrix_RotateY(((s16)(Camera_GetCamDirYaw(GET_ACTIVE_CAM(play)) - this->actor.shape.rot.y + 0x8000)) *
