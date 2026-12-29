@@ -2817,6 +2817,9 @@ extern "C" int CustomMessage_RetrieveIfExists(PlayState* play) {
         textId == TEXT_GET_KOKIRI_BOOTS_RECLAIMED) {
         messageEntry = CustomMessageManager::Instance->RetrieveMessage(customMessageTableID, textId, MF_FORMATTED);
     }
+    if (textId == TEXT_SAVE_MSG || textId == TEXT_CONTINUE_OVERWORLD_MSG || textId == TEXT_CONTINUE_DUNGEON_MSG) {
+        messageEntry = CustomMessageManager::Instance->RetrieveMessage(customMessageTableID, textId, MF_FORMATTED);
+    }
     if (textId == TEXT_LIKE_LIKE_ATE_ITEM) {
         messageEntry = CustomMessageManager::Instance->RetrieveMessage(customMessageTableID, textId, MF_FORMATTED);
         messageEntry.Replace("[[item]]", std::string(sEnRrStolenItemName));

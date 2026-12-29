@@ -175,6 +175,28 @@ extern "C" void OTRMessage_Init() {
     CustomMessageManager::Instance->CreateMessage(
         customMessageTableID, TEXT_BIG_POE_COLLECTED_RANDO,
         CustomMessage("You have #" + CustomMessage::POINTS("\x01") + "# points.", { QM_RED }));
+    // Better Save Menu
+    CustomMessageManager::Instance->CreateMessage(customMessageTableID, TEXT_SAVE_MSG,
+                                                  CustomMessage("\x08Would you like to save?&&\x1B%gYes&No%w\x09",
+                                                                "\x08Möchtest Du speichern?&&\x1B%gJa&Nein%w\x09",
+                                                                "\x08Voulez-vous sauvegarder?&&\x1B%gOui&Non%w\x09",
+                                                                TEXTBOX_TYPE_BLUE));
+    CustomMessageManager::Instance->CreateMessage(
+        customMessageTableID, TEXT_CONTINUE_OVERWORLD_MSG,
+        CustomMessage("\x08"
+                      "Continue?&&\x1B%gContinue&Return to Spawn%w\x09",
+                      "\x08Weiterspielen?&&\x1B%gWeiterspielen&Zum Startpunkt%w\x09",
+                      "\x08"
+                      "Continuer?&&\x1B%gContinuer&Retour au départ%w\x09",
+                      TEXTBOX_TYPE_BLUE));
+    CustomMessageManager::Instance->CreateMessage(
+        customMessageTableID, TEXT_CONTINUE_DUNGEON_MSG,
+        CustomMessage("\x08"
+                      "Continue?&\x1C%gContinue&Restart&Return to Spawn%w\x09",
+                      "\x08Weiterspielen?&\x1C%gWeiterspielen&Neu starten&Zum Startpunkt%w\x09",
+                      "\x08"
+                      "Continuer?&\x1C%gContinuer&Recommencer&Retour au départ%w\x09",
+                      TEXTBOX_TYPE_BLUE));
     // Equipment reclaimed from a Like-Like that has no vanilla get-item text.
     CustomMessageManager::Instance->CreateGetItemMessage(
         customMessageTableID, (GetItemID)TEXT_GET_MASTER_SWORD_RECLAIMED, ITEM_SWORD_MASTER,

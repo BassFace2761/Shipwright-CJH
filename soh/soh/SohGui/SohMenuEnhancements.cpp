@@ -179,6 +179,12 @@ void SohMenu::AddMenuEnhancements() {
         .Options(CheckboxOptions().Tooltip(
             "When loading a save, places Link at the last entrance he went through.\n"
             "This doesn't work if the save was made in grottos, fairy fountains, or dungeons."));
+    AddWidget(path, "Better Save Menu", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("BetterSaveMenu"))
+        .Options(CheckboxOptions().Tooltip(
+            "Replaces the pause menu's save prompt with a textbox. After saving, you can continue playing or return to "
+            "spawn. In dungeons you can also restart from the entrance.\n"
+            "Not used in Boss Rush."));
 
     AddWidget(path, "Containers Match Contents", WIDGET_SEPARATOR_TEXT);
     AddWidget(path, "Containers Match Contents", WIDGET_CVAR_CHECKBOX)

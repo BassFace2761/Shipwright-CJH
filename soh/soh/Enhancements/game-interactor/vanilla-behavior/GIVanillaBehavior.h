@@ -2516,6 +2516,24 @@ typedef enum {
     // - `uint16_t` (cursorItem - promoted from `u16`)
     VB_EQUIP_ITEM_TO_C_BUTTON,
 
+    // Runs each frame of the pause menu's save prompt (not the game over one). Return false to replace the prompt.
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // #### `args`
+    // - `*PlayState`
+    VB_LOAD_SAVE_MENU,
+
+    // Whether to draw the pause menu's save prompt. The game over prompt is drawn regardless.
+    // #### `result`
+    // ```c
+    // pauseCtx->state == 7
+    // ```
+    // #### `args`
+    // - `*PauseContext`
+    VB_DRAW_SAVE_MENU,
+
 } GIVanillaBehavior;
 
 #endif
