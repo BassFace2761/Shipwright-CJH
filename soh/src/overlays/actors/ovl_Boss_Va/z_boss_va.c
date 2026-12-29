@@ -1580,7 +1580,9 @@ void BossVa_BodyDeath(BossVa* this, PlayState* play) {
             play->envCtx.screenFillColor[0] = play->envCtx.screenFillColor[1] = play->envCtx.screenFillColor[2] = 0xFF;
             play->envCtx.screenFillColor[3] = 0;
             play->envCtx.fillScreen = true;
-            sCsState++;
+            if (GameInteractor_Should(VB_BARINADE_DEATH_SCENE, true, this, &sCsState)) {
+                sCsState++;
+            }
         case DEATH_BODY_TUMORS:
             this->unk_1AC += 0x100;
             sCameraNextEye.x = (Math_SinS(this->unk_1AC) * (160.0f + this->unk_1A8)) + sCameraNextAt.x;
@@ -1638,7 +1640,9 @@ void BossVa_BodyDeath(BossVa* this, PlayState* play) {
                 sCameraAtMaxVel = sCameraEyeMaxVel = sZeroVec;
 
                 sCsState++;
-                this->timer = 133;
+                if (GameInteractor_Should(VB_BARINADE_DEATH_SCENE, true, this, &sCsState)) {
+                    this->timer = 133;
+                }
             }
             break;
         case DEATH_MUSIC:
